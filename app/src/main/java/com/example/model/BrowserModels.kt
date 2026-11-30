@@ -1,5 +1,6 @@
 package com.example.model
 
+import android.content.Intent
 import android.os.Bundle
 import java.util.UUID
 
@@ -14,10 +15,20 @@ enum class SearchEngine(
     GOOGLE("Google", "https://www.google.com/search?q=%s", "G")
 }
 
-enum class TunnelMode {
-    DIRECT,
-    SOCKS5,
-    SSH_PROXY
+enum class TunnelMode(
+    val displayName: String,
+    val defaultPort: Int
+) {
+    DIRECT("Direct", 0),
+    HTTP("HTTP", 8080),
+    HTTPS("HTTPS", 443),
+    FTP("FTP", 2121),
+    SOCKS5("SOCKS5", 1080),
+    SSH_PROXY("SSH SOCKS5", 22),
+    V2RAY("V2Ray", 10808);
+
+    val isProxyEnabled: Boolean
+        get() = this != DIRECT
 }
 
 enum class ProxyPreset(
@@ -33,14 +44,21 @@ enum class ProxyPreset(
 
 data class ProxyConfig(
     val tunnelMode: TunnelMode = TunnelMode.SOCKS5,
+    val lastProxyMode: TunnelMode = TunnelMode.SOCKS5,
     val host: String = "127.0.0.1",
     val port: Int = 1080,
     val username: String = "",
     val password: String = "",
-    val bypassLocalAddresses: Boolean = true
+    val bypassLocalAddresses: Boolean = true,
+    val v2rayCorePort: Int = 10808,
+    val v2rayUseHttpCore: Boolean = false,
+    val v2rayShareUri: String = ""
 ) {
     val enabled: Boolean
         get() = tunnelMode != TunnelMode.DIRECT
+
+    val effectiveResumeMode: TunnelMode
+        get() = if (lastProxyMode != TunnelMode.DIRECT) lastProxyMode else TunnelMode.SOCKS5
 }
 
 data class SshConfig(
@@ -59,8 +77,8 @@ data class SshConfig(
 
 sealed interface ProxyStatus {
     data object Direct : ProxyStatus
-    data class BridgeReady(val localPort: Int, val targetHost: String, val targetPort: Int) : ProxyStatus
-    data class Connected(val targetHost: String, val targetPort: Int, val latencyMs: Long) : ProxyStatus
+    data class BridgeReady(val localPort: Int, val targetHost: String, val targetPort: Int, val modeLabel: String = "Proxy") : ProxyStatus
+    data class Connected(val targetHost: String, val targetPort: Int, val latencyMs: Long, val modeLabel: String = "Proxy") : ProxyStatus
     data class Unreachable(val targetHost: String, val targetPort: Int, val reason: String) : ProxyStatus
     data class SshConnecting(val host: String, val viaJump: Boolean) : ProxyStatus
     data class SshConnected(
@@ -71,6 +89,17 @@ sealed interface ProxyStatus {
     ) : ProxyStatus
     data class Error(val message: String) : ProxyStatus
 }
+
+data class BrowserExtension(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val description: String = "",
+    val matchPattern: String = "*",
+    val cssCode: String = "",
+    val jsCode: String = "",
+    val enabled: Boolean = false,
+    val isBuiltIn: Boolean = false
+)
 
 data class PrivacyStats(
     val adsBlocked: Int = 0,
@@ -84,16 +113,21 @@ data class PrivacyStats(
 
 data class BrowserSettings(
     val adBlockEnabled: Boolean = true,
+    val aggressiveAdBlock: Boolean = true,
+    val blockPopups: Boolean = true,
     val blockThirdPartyCookies: Boolean = true,
     val blockCookieBanners: Boolean = true,
     val strictNoCookies: Boolean = false,
     val httpsUpgradeEnabled: Boolean = true,
     val stripTrackingParams: Boolean = true,
     val antiFingerprintEnabled: Boolean = true,
+    val safeBrowsingEnabled: Boolean = true,
+    val blockAutoplay: Boolean = true,
     val saveHistoryEnabled: Boolean = true,
     val autoHibernateTabs: Boolean = true,
     val ecoGpuMode: Boolean = false,
     val forceDarkWebContent: Boolean = false,
+    val textZoomPercent: Int = 100,
     val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
     val proxyConfig: ProxyConfig = ProxyConfig(),
     val sshConfig: SshConfig = SshConfig()
@@ -108,7 +142,9 @@ data class BrowserTab(
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val isDesktopMode: Boolean = false,
+    val isIncognito: Boolean = false,
     val isHibernated: Boolean = false,
+    val isPwaStandalone: Boolean = false,
     val savedWebState: Bundle? = null,
     val tabStats: PrivacyStats = PrivacyStats(),
     val lastActiveAt: Long = System.currentTimeMillis()
@@ -116,6 +152,13 @@ data class BrowserTab(
     val isHome: Boolean
         get() = url.isBlank()
 }
+
+data class ClosedTabEntry(
+    val title: String,
+    val url: String,
+    val isDesktopMode: Boolean = false,
+    val closedAt: Long = System.currentTimeMillis()
+)
 
 data class BookmarkItem(
     val id: String = UUID.randomUUID().toString(),
@@ -136,6 +179,86 @@ data class SavedCredential(
     val username: String,
     val password: String,
     val updatedAt: Long = System.currentTimeMillis()
+)
+
+enum class SitePermissionType(val label: String) {
+    CAMERA("Camera"),
+    MICROPHONE("Microphone"),
+    LOCATION("Location")
+}
+
+data class SitePermissionEntry(
+    val origin: String,
+    val permissions: Map<SitePermissionType, Boolean> = emptyMap(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+enum class DownloadStatus {
+    QUEUED,
+    DOWNLOADING,
+    PAUSED,
+    COMPLETED,
+    FAILED,
+    CANCELED
+}
+
+data class DownloadItem(
+    val id: String = UUID.randomUUID().toString(),
+    val url: String,
+    val fileName: String,
+    val mimeType: String,
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = -1L,
+    val status: DownloadStatus = DownloadStatus.QUEUED,
+    val errorMessage: String? = null,
+    val isSuspicious: Boolean = false,
+    val suspiciousReason: String? = null,
+    val localUriString: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class PendingSafeBrowsingAlert(
+    val tabId: String,
+    val url: String,
+    val threatDescription: String,
+    val onBackToSafety: () -> Unit,
+    val onProceedUnsafe: () -> Unit
+)
+
+data class PendingSitePermissionRequest(
+    val origin: String,
+    val requestedTypes: List<SitePermissionType>,
+    val onGrant: () -> Unit,
+    val onDeny: () -> Unit
+)
+
+data class PendingExternalAppIntent(
+    val url: String,
+    val targetLabel: String,
+    val intent: Intent
+)
+
+data class PendingDownloadPrompt(
+    val url: String,
+    val fileName: String,
+    val mimeType: String,
+    val userAgent: String?,
+    val isSuspicious: Boolean,
+    val warningReason: String?
+)
+
+data class ReaderArticle(
+    val title: String,
+    val byline: String,
+    val url: String,
+    val paragraphs: List<String>
+)
+
+data class WebViewEngineInfo(
+    val packageName: String = "Android System WebView",
+    val versionName: String = "Unknown",
+    val safeBrowsingSupported: Boolean = false,
+    val siteIsolationSupported: Boolean = false
 )
 
 data class ContextMenuTarget(
@@ -173,4 +296,18 @@ sealed interface JsDialogRequest {
         val onConfirm: (String) -> Unit,
         override val onDismiss: () -> Unit
     ) : JsDialogRequest
+}
+
+enum class ControlDestination {
+    SETTINGS_HOME,
+    SETTINGS_NETWORK,
+    SETTINGS_PRIVACY,
+    SETTINGS_APPEARANCE,
+    SETTINGS_PERFORMANCE,
+    SETTINGS_PERMISSIONS,
+    LIBRARY_HISTORY,
+    LIBRARY_BOOKMARKS,
+    LIBRARY_DOWNLOADS,
+    LIBRARY_PASSWORDS,
+    LIBRARY_EXTENSIONS
 }

@@ -116,6 +116,91 @@
     <string name="ctx_download_image">Download image</string>
     <string name="ctx_share_link">Share link</string>
 
+    <!-- Dashboard Tabs (Downloads & Permissions) -->
+    <string name="tab_downloads">Downloads</string>
+    <string name="tab_permissions">Permissions</string>
+
+    <!-- Private Tabs, Reader & Zoom -->
+    <string name="new_private_tab">Private Tab</string>
+    <string name="private_badge">Private</string>
+    <string name="reopen_closed_tab">Reopen Closed</string>
+    <string name="reader_mode">Reader Mode</string>
+    <string name="text_zoom_label">Text Zoom</string>
+
+    <!-- Safe Browsing, Autoplay & Granular Wipe -->
+    <string name="safe_browsing_title">Google Safe Browsing</string>
+    <string name="safe_browsing_desc">Warn before opening known phishing or malware URLs</string>
+    <string name="block_autoplay_title">Block Media Autoplay</string>
+    <string name="block_autoplay_desc">Require user tap before playing video or audio</string>
+    <string name="clear_cache_btn">Clear Cache</string>
+    <string name="clear_cookies_btn">Clear Cookies</string>
+    <string name="engine_posture_title">WebView Engine &amp; Security</string>
+
+    <!-- Downloads & Permissions -->
+    <string name="downloads_empty">No downloads yet</string>
+    <string name="download_pause">Pause</string>
+    <string name="download_resume">Resume</string>
+    <string name="download_retry">Retry</string>
+    <string name="download_remove">Remove</string>
+    <string name="download_open">Open</string>
+    <string name="download_suspicious_badge">Potentially risky file</string>
+    <string name="permissions_title">Site Permissions</string>
+    <string name="permissions_subtitle">Per-origin Camera, Microphone, and Location access</string>
+    <string name="permissions_empty">No site permissions stored yet</string>
+    <string name="permissions_reset_all">Reset All</string>
+    <string name="permissions_remove_site">Clear</string>
+
+    <!-- Security Confirmation Dialogs -->
+    <string name="safe_browsing_alert_title">Dangerous Site Blocked</string>
+    <string name="safe_browsing_back_btn">Back to Safety</string>
+    <string name="safe_browsing_proceed_btn">Proceed Anyway</string>
+    <string name="external_app_title">Open External App?</string>
+    <string name="external_app_open_btn">Open App</string>
+    <string name="suspicious_download_title">Risky Download Warning</string>
+    <string name="suspicious_download_btn">Download Anyway</string>
+    <string name="site_perm_title">Site Permission Request</string>
+    <string name="site_perm_allow">Allow</string>
+    <string name="site_perm_deny">Deny</string>
+
+    <!-- Redesigned Settings Hub & Menu -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_search_hint">Search settings…</string>
+    <string name="settings_and_shield">Settings &amp; Shield</string>
+    <string name="settings_cat_network_desc">HTTP, HTTPS, FTP, SOCKS5, SSH &amp; V2Ray</string>
+    <string name="settings_cat_privacy_desc">Ad block, cookies, HTTPS &amp; Safe Browsing</string>
+    <string name="settings_cat_appearance_title">Appearance &amp; Search</string>
+    <string name="settings_cat_appearance_desc">Search engine, autoplay, text zoom &amp; dark web</string>
+    <string name="settings_cat_performance_title">Performance &amp; Data</string>
+    <string name="settings_cat_performance_desc">RAM hibernation, GPU mode, cache &amp; data wipe</string>
+    <string name="settings_no_matches">No matching settings found</string>
+    <string name="private_zero_trace">Private • Zero-Trace</string>
+
+    <!-- Proxy Quick Switch, Protocols, PWA & Extensions -->
+    <string name="mode_proxy">Proxy</string>
+    <string name="quick_proxy_toggle_cd">Toggle Direct or Proxy mode</string>
+    <string name="proxy_mode_menu_title">Proxy Mode</string>
+    <string name="proxy_protocol_label">Protocol</string>
+    <string name="proxy_direct_hint">Traffic goes directly to websites with no proxy or tunnel active.</string>
+    <string name="ssh_relay_enable">Use Relay Server (ProxyJump)</string>
+    <string name="v2ray_section_title">V2Ray / Xray Local Core</string>
+    <string name="v2ray_section_desc">Routes WebKit traffic through your local V2Ray / Xray / v2rayNG core port</string>
+    <string name="v2ray_core_port_label">Local Core Port</string>
+    <string name="v2ray_share_uri_label">Share Link (vless://, vmess://, trojan://, optional)</string>
+    <string name="install_pwa_action">Install App (PWA)</string>
+    <string name="install_pwa_dialog_title">Install Web App</string>
+    <string name="install_pwa_app_name">App name</string>
+    <string name="install_pwa_confirm">Add to Home screen</string>
+    <string name="pwa_open_in_browser">Open in Browser</string>
+    <string name="extensions_title">Extensions</string>
+    <string name="extensions_subtitle">Lightweight JS &amp; CSS userscripts</string>
+    <string name="extensions_add_btn">New Extension</string>
+    <string name="aggressive_adblock_title">Aggressive Ad &amp; Tracker Shield</string>
+    <string name="aggressive_adblock_desc">Block ad subdomains, first-party ad scripts, and floating ad overlays like Brave</string>
+    <string name="block_popups_title">Block Pop-ups &amp; Tab Hijacks</string>
+    <string name="block_popups_desc">Stop automatic pop-unders, fake overlay redirects, and notification spam</string>
+    <string name="filter_lists_title">AdBlock Filter Lists</string>
+    <string name="filter_lists_update_btn">Update Lists</string>
+
     <!-- Dialogs -->
     <string name="ok">OK</string>
     <string name="cancel">Cancel</string>

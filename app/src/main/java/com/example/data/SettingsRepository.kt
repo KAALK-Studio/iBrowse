@@ -8,11 +8,14 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.BookmarkItem
+import com.example.model.BrowserExtension
 import com.example.model.BrowserSettings
 import com.example.model.HistoryEntry
 import com.example.model.ProxyConfig
 import com.example.model.SavedCredential
 import com.example.model.SearchEngine
+import com.example.model.SitePermissionEntry
+import com.example.model.SitePermissionType
 import com.example.model.SshConfig
 import com.example.model.TunnelMode
 import kotlinx.coroutines.flow.Flow
@@ -26,24 +29,33 @@ class SettingsRepository(private val context: Context) {
 
     private object Keys {
         val AD_BLOCK = booleanPreferencesKey("ad_block_enabled")
+        val AGGRESSIVE_AD_BLOCK = booleanPreferencesKey("aggressive_ad_block")
+        val BLOCK_POPUPS = booleanPreferencesKey("block_popups")
         val BLOCK_THIRD_PARTY_COOKIES = booleanPreferencesKey("block_third_party_cookies")
         val BLOCK_COOKIE_BANNERS = booleanPreferencesKey("block_cookie_banners")
         val STRICT_NO_COOKIES = booleanPreferencesKey("strict_no_cookies")
         val HTTPS_UPGRADE = booleanPreferencesKey("https_upgrade")
         val STRIP_TRACKING_PARAMS = booleanPreferencesKey("strip_tracking_params")
         val ANTI_FINGERPRINT = booleanPreferencesKey("anti_fingerprint")
+        val SAFE_BROWSING = booleanPreferencesKey("safe_browsing")
+        val BLOCK_AUTOPLAY = booleanPreferencesKey("block_autoplay")
         val SAVE_HISTORY = booleanPreferencesKey("save_history")
         val AUTO_HIBERNATE = booleanPreferencesKey("auto_hibernate")
         val ECO_GPU = booleanPreferencesKey("eco_gpu")
         val FORCE_DARK_WEB = booleanPreferencesKey("force_dark_web")
+        val TEXT_ZOOM_PERCENT = intPreferencesKey("text_zoom_percent")
         val SEARCH_ENGINE = stringPreferencesKey("search_engine")
 
         val TUNNEL_MODE = stringPreferencesKey("tunnel_mode")
+        val LAST_PROXY_MODE = stringPreferencesKey("last_proxy_mode")
         val PROXY_HOST = stringPreferencesKey("socks5_host")
         val PROXY_PORT = intPreferencesKey("socks5_port")
         val PROXY_USER = stringPreferencesKey("socks5_user")
         val PROXY_PASS = stringPreferencesKey("socks5_pass")
         val PROXY_BYPASS_LOCAL = booleanPreferencesKey("socks5_bypass_local")
+        val V2RAY_CORE_PORT = intPreferencesKey("v2ray_core_port")
+        val V2RAY_HTTP_CORE = booleanPreferencesKey("v2ray_http_core")
+        val V2RAY_SHARE_URI = stringPreferencesKey("v2ray_share_uri")
 
         val SSH_HOST = stringPreferencesKey("ssh_host")
         val SSH_PORT = intPreferencesKey("ssh_port")
@@ -59,6 +71,8 @@ class SettingsRepository(private val context: Context) {
 
         val BOOKMARKS_JSON = stringPreferencesKey("bookmarks_json")
         val HISTORY_JSON = stringPreferencesKey("history_json")
+        val SITE_PERMISSIONS_JSON = stringPreferencesKey("site_permissions_json")
+        val EXTENSIONS_JSON = stringPreferencesKey("extensions_json")
         val VAULT_ENC = stringPreferencesKey("vault_enc")
     }
 
@@ -81,30 +95,54 @@ class SettingsRepository(private val context: Context) {
         if (enc.isNullOrBlank()) emptyList() else parseCredentials(CredentialVaultCrypto.decrypt(enc))
     }
 
+    val sitePermissionsFlow: Flow<List<SitePermissionEntry>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.SITE_PERMISSIONS_JSON]
+        if (raw.isNullOrBlank()) emptyList() else parseSitePermissions(raw)
+    }
+
+    val extensionsFlow: Flow<List<BrowserExtension>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.EXTENSIONS_JSON]
+        if (raw.isNullOrBlank()) defaultExtensions() else parseExtensions(raw)
+    }
+
     suspend fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         context.dataStore.edit { prefs ->
             val current = decodeSettings(prefs)
             val updated = transform(current)
 
             prefs[Keys.AD_BLOCK] = updated.adBlockEnabled
+            prefs[Keys.AGGRESSIVE_AD_BLOCK] = updated.aggressiveAdBlock
+            prefs[Keys.BLOCK_POPUPS] = updated.blockPopups
             prefs[Keys.BLOCK_THIRD_PARTY_COOKIES] = updated.blockThirdPartyCookies
             prefs[Keys.BLOCK_COOKIE_BANNERS] = updated.blockCookieBanners
             prefs[Keys.STRICT_NO_COOKIES] = updated.strictNoCookies
             prefs[Keys.HTTPS_UPGRADE] = updated.httpsUpgradeEnabled
             prefs[Keys.STRIP_TRACKING_PARAMS] = updated.stripTrackingParams
             prefs[Keys.ANTI_FINGERPRINT] = updated.antiFingerprintEnabled
+            prefs[Keys.SAFE_BROWSING] = updated.safeBrowsingEnabled
+            prefs[Keys.BLOCK_AUTOPLAY] = updated.blockAutoplay
             prefs[Keys.SAVE_HISTORY] = updated.saveHistoryEnabled
             prefs[Keys.AUTO_HIBERNATE] = updated.autoHibernateTabs
             prefs[Keys.ECO_GPU] = updated.ecoGpuMode
             prefs[Keys.FORCE_DARK_WEB] = updated.forceDarkWebContent
+            prefs[Keys.TEXT_ZOOM_PERCENT] = updated.textZoomPercent.coerceIn(75, 175)
             prefs[Keys.SEARCH_ENGINE] = updated.searchEngine.name
 
+            val resolvedLastProxy = if (updated.proxyConfig.tunnelMode != TunnelMode.DIRECT) {
+                updated.proxyConfig.tunnelMode
+            } else {
+                updated.proxyConfig.effectiveResumeMode
+            }
             prefs[Keys.TUNNEL_MODE] = updated.proxyConfig.tunnelMode.name
+            prefs[Keys.LAST_PROXY_MODE] = resolvedLastProxy.name
             prefs[Keys.PROXY_HOST] = updated.proxyConfig.host
             prefs[Keys.PROXY_PORT] = updated.proxyConfig.port
             prefs[Keys.PROXY_USER] = updated.proxyConfig.username
             prefs[Keys.PROXY_PASS] = updated.proxyConfig.password
             prefs[Keys.PROXY_BYPASS_LOCAL] = updated.proxyConfig.bypassLocalAddresses
+            prefs[Keys.V2RAY_CORE_PORT] = updated.proxyConfig.v2rayCorePort
+            prefs[Keys.V2RAY_HTTP_CORE] = updated.proxyConfig.v2rayUseHttpCore
+            prefs[Keys.V2RAY_SHARE_URI] = updated.proxyConfig.v2rayShareUri
 
             prefs[Keys.SSH_HOST] = updated.sshConfig.host
             prefs[Keys.SSH_PORT] = updated.sshConfig.port
@@ -174,6 +212,43 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { prefs -> prefs.remove(Keys.VAULT_ENC) }
     }
 
+    suspend fun saveSitePermissions(items: List<SitePermissionEntry>) {
+        val arr = JSONArray()
+        items.forEach { entry ->
+            arr.put(
+                JSONObject().apply {
+                    put("origin", entry.origin)
+                    put("updatedAt", entry.updatedAt)
+                    val permsObj = JSONObject()
+                    entry.permissions.forEach { (type, granted) ->
+                        permsObj.put(type.name, granted)
+                    }
+                    put("permissions", permsObj)
+                }
+            )
+        }
+        context.dataStore.edit { prefs -> prefs[Keys.SITE_PERMISSIONS_JSON] = arr.toString() }
+    }
+
+    suspend fun saveExtensions(items: List<BrowserExtension>) {
+        val arr = JSONArray()
+        items.forEach { ext ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", ext.id)
+                    put("name", ext.name)
+                    put("description", ext.description)
+                    put("matchPattern", ext.matchPattern)
+                    put("cssCode", ext.cssCode)
+                    put("jsCode", ext.jsCode)
+                    put("enabled", ext.enabled)
+                    put("isBuiltIn", ext.isBuiltIn)
+                }
+            )
+        }
+        context.dataStore.edit { prefs -> prefs[Keys.EXTENSIONS_JSON] = arr.toString() }
+    }
+
     private fun decodeSettings(prefs: Preferences): BrowserSettings {
         val engineName = prefs[Keys.SEARCH_ENGINE] ?: SearchEngine.DUCKDUCKGO.name
         val searchEngine = SearchEngine.entries.firstOrNull { it.name == engineName } ?: SearchEngine.DUCKDUCKGO
@@ -181,26 +256,40 @@ class SettingsRepository(private val context: Context) {
         val modeName = prefs[Keys.TUNNEL_MODE] ?: TunnelMode.SOCKS5.name
         val tunnelMode = TunnelMode.entries.firstOrNull { it.name == modeName } ?: TunnelMode.SOCKS5
 
+        val lastProxyName = prefs[Keys.LAST_PROXY_MODE] ?: TunnelMode.SOCKS5.name
+        val lastProxyMode = TunnelMode.entries.firstOrNull {
+            it.name == lastProxyName && it != TunnelMode.DIRECT
+        } ?: TunnelMode.SOCKS5
+
         return BrowserSettings(
             adBlockEnabled = prefs[Keys.AD_BLOCK] ?: true,
+            aggressiveAdBlock = prefs[Keys.AGGRESSIVE_AD_BLOCK] ?: true,
+            blockPopups = prefs[Keys.BLOCK_POPUPS] ?: true,
             blockThirdPartyCookies = prefs[Keys.BLOCK_THIRD_PARTY_COOKIES] ?: true,
             blockCookieBanners = prefs[Keys.BLOCK_COOKIE_BANNERS] ?: true,
             strictNoCookies = prefs[Keys.STRICT_NO_COOKIES] ?: false,
             httpsUpgradeEnabled = prefs[Keys.HTTPS_UPGRADE] ?: true,
             stripTrackingParams = prefs[Keys.STRIP_TRACKING_PARAMS] ?: true,
             antiFingerprintEnabled = prefs[Keys.ANTI_FINGERPRINT] ?: true,
+            safeBrowsingEnabled = prefs[Keys.SAFE_BROWSING] ?: true,
+            blockAutoplay = prefs[Keys.BLOCK_AUTOPLAY] ?: true,
             saveHistoryEnabled = prefs[Keys.SAVE_HISTORY] ?: true,
             autoHibernateTabs = prefs[Keys.AUTO_HIBERNATE] ?: true,
             ecoGpuMode = prefs[Keys.ECO_GPU] ?: false,
             forceDarkWebContent = prefs[Keys.FORCE_DARK_WEB] ?: false,
+            textZoomPercent = (prefs[Keys.TEXT_ZOOM_PERCENT] ?: 100).coerceIn(75, 175),
             searchEngine = searchEngine,
             proxyConfig = ProxyConfig(
                 tunnelMode = tunnelMode,
+                lastProxyMode = lastProxyMode,
                 host = prefs[Keys.PROXY_HOST] ?: "127.0.0.1",
                 port = prefs[Keys.PROXY_PORT] ?: 1080,
                 username = prefs[Keys.PROXY_USER] ?: "",
                 password = prefs[Keys.PROXY_PASS] ?: "",
-                bypassLocalAddresses = prefs[Keys.PROXY_BYPASS_LOCAL] ?: true
+                bypassLocalAddresses = prefs[Keys.PROXY_BYPASS_LOCAL] ?: true,
+                v2rayCorePort = prefs[Keys.V2RAY_CORE_PORT] ?: 10808,
+                v2rayUseHttpCore = prefs[Keys.V2RAY_HTTP_CORE] ?: false,
+                v2rayShareUri = prefs[Keys.V2RAY_SHARE_URI] ?: ""
             ),
             sshConfig = SshConfig(
                 host = prefs[Keys.SSH_HOST] ?: "",
@@ -276,11 +365,102 @@ class SettingsRepository(private val context: Context) {
         }.getOrElse { emptyList() }
     }
 
+    private fun parseSitePermissions(raw: String): List<SitePermissionEntry> {
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val permsObj = obj.optJSONObject("permissions") ?: JSONObject()
+                    val map = mutableMapOf<SitePermissionType, Boolean>()
+                    SitePermissionType.entries.forEach { type ->
+                        if (permsObj.has(type.name)) {
+                            map[type] = permsObj.optBoolean(type.name)
+                        }
+                    }
+                    add(
+                        SitePermissionEntry(
+                            origin = obj.optString("origin"),
+                            permissions = map,
+                            updatedAt = obj.optLong("updatedAt")
+                        )
+                    )
+                }
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    private fun parseExtensions(raw: String): List<BrowserExtension> {
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    add(
+                        BrowserExtension(
+                            id = obj.optString("id"),
+                            name = obj.optString("name"),
+                            description = obj.optString("description"),
+                            matchPattern = obj.optString("matchPattern", "*"),
+                            cssCode = obj.optString("cssCode"),
+                            jsCode = obj.optString("jsCode"),
+                            enabled = obj.optBoolean("enabled", false),
+                            isBuiltIn = obj.optBoolean("isBuiltIn", false)
+                        )
+                    )
+                }
+            }
+        }.getOrElse { defaultExtensions() }
+    }
+
     private fun defaultBookmarks(): List<BookmarkItem> = listOf(
         BookmarkItem("ddg", "DuckDuckGo", "https://duckduckgo.com"),
         BookmarkItem("wiki", "Wikipedia", "https://en.wikipedia.org"),
         BookmarkItem("mdn", "MDN Web Docs", "https://developer.mozilla.org"),
         BookmarkItem("eff", "EFF Cover Your Tracks", "https://coveryourtracks.eff.org"),
         BookmarkItem("ip", "Check Proxy IP", "https://ifconfig.me")
+    )
+
+    private fun defaultExtensions(): List<BrowserExtension> = listOf(
+        BrowserExtension(
+            id = "ext_clean_focus",
+            name = "Clean Media & Popups",
+            description = "Hides floating video players, sticky newsletter modals, and clutter overlays.",
+            matchPattern = "*",
+            cssCode = """
+                [class*="newsletter-popup"], [id*="newsletter-modal"], [class*="sticky-video"],
+                [class*="floating-player"], .tp-modal, .tp-backdrop { display: none !important; }
+                body { overflow: auto !important; }
+            """.trimIndent(),
+            jsCode = "",
+            enabled = false,
+            isBuiltIn = true
+        ),
+        BrowserExtension(
+            id = "ext_reader_typography",
+            name = "Comfortable Reading Width",
+            description = "Improves paragraph line-height and readability on long-form web articles.",
+            matchPattern = "*",
+            cssCode = """
+                article p, main p { line-height: 1.65 !important; letter-spacing: 0.01em !important; }
+            """.trimIndent(),
+            jsCode = "",
+            enabled = false,
+            isBuiltIn = true
+        ),
+        BrowserExtension(
+            id = "ext_enable_copy_select",
+            name = "Unlock Text Selection",
+            description = "Restores copy, paste, and text selection on sites that disable context/select.",
+            matchPattern = "*",
+            cssCode = "* { -webkit-user-select: text !important; user-select: text !important; }",
+            jsCode = """
+                ['copy','cut','paste','selectstart','contextmenu'].forEach(function(ev){
+                  document.addEventListener(ev, function(e){ e.stopPropagation(); }, true);
+                });
+            """.trimIndent(),
+            enabled = false,
+            isBuiltIn = true
+        )
     )
 }

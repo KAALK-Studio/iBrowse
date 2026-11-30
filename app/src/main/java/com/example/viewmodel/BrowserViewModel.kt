@@ -11,24 +11,41 @@ import android.webkit.ValueCallback
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.SettingsRepository
+import com.example.download.BrowserDownloadManager
 import com.example.model.BookmarkItem
+import com.example.model.BrowserExtension
 import com.example.model.BrowserSettings
 import com.example.model.BrowserTab
+import com.example.model.ClosedTabEntry
 import com.example.model.ContextMenuTarget
+import com.example.model.ControlDestination
+import com.example.model.DownloadItem
 import com.example.model.HistoryEntry
 import com.example.model.JsDialogRequest
 import com.example.model.MemorySnapshot
+import com.example.model.PendingDownloadPrompt
+import com.example.model.PendingExternalAppIntent
+import com.example.model.PendingSafeBrowsingAlert
+import com.example.model.PendingSitePermissionRequest
 import com.example.model.PrivacyStats
 import com.example.model.ProxyConfig
 import com.example.model.ProxyStatus
+import com.example.model.ReaderArticle
 import com.example.model.SavedCredential
 import com.example.model.SearchEngine
+import com.example.model.SitePermissionEntry
+import com.example.model.SitePermissionType
 import com.example.model.SshConfig
 import com.example.model.TunnelMode
+import com.example.model.WebViewEngineInfo
+import com.example.privacy.AdBlockerEngine
 import com.example.privacy.BlockCategory
+import com.example.privacy.FilterListUpdater
 import com.example.proxy.Socks5ProxyBridge
+import com.example.pwa.PwaShortcutHelper
 import com.example.webview.WebViewPoolManager
 import com.example.webview.autofillCredentialsInWebView
+import com.example.webview.extractReaderArticle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,10 +57,14 @@ import java.net.URLEncoder
 data class BrowserUiState(
     val tabs: List<BrowserTab> = listOf(BrowserTab()),
     val activeTabId: String = tabs.first().id,
+    val closedTabs: List<ClosedTabEntry> = emptyList(),
     val settings: BrowserSettings = BrowserSettings(),
     val bookmarks: List<BookmarkItem> = emptyList(),
     val history: List<HistoryEntry> = emptyList(),
     val credentials: List<SavedCredential> = emptyList(),
+    val sitePermissions: List<SitePermissionEntry> = emptyList(),
+    val downloads: List<DownloadItem> = emptyList(),
+    val extensions: List<BrowserExtension> = emptyList(),
     val sessionStats: PrivacyStats = PrivacyStats(),
     val proxyStatus: ProxyStatus = ProxyStatus.Direct,
     val isTestingProxy: Boolean = false,
@@ -51,15 +72,25 @@ data class BrowserUiState(
     val isTabStripExpanded: Boolean = false,
     val isBarMinimized: Boolean = false,
     val isDashboardOpen: Boolean = false,
-    val dashboardTabIndex: Int = 0,
+    val dashboardDestination: ControlDestination = ControlDestination.SETTINGS_HOME,
     val isMenuSheetOpen: Boolean = false,
     val isFindInPageOpen: Boolean = false,
+    val isPwaStandaloneMode: Boolean = false,
+    val pwaAppTitle: String = "",
     val findQuery: String = "",
     val navigationToken: Long = 0L,
     val memorySnapshot: MemorySnapshot = MemorySnapshot(),
+    val webViewEngineInfo: WebViewEngineInfo = WebViewEngineInfo(),
+    val readerArticle: ReaderArticle? = null,
     val pendingJsDialog: JsDialogRequest? = null,
+    val pendingSafeBrowsingAlert: PendingSafeBrowsingAlert? = null,
+    val pendingSitePermission: PendingSitePermissionRequest? = null,
+    val pendingExternalIntent: PendingExternalAppIntent? = null,
+    val pendingDownloadPrompt: PendingDownloadPrompt? = null,
     val contextMenuTarget: ContextMenuTarget? = null,
-    val statusToast: String? = null
+    val statusToast: String? = null,
+    val filterRulesCount: Int = AdBlockerEngine.totalRuleCount(),
+    val isUpdatingFilters: Boolean = false
 ) {
     val activeTab: BrowserTab
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
@@ -70,6 +101,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val settingsRepo = SettingsRepository(application)
     val poolManager = WebViewPoolManager()
     private val proxyBridge = Socks5ProxyBridge()
+    val downloadManager = BrowserDownloadManager(application) { proxyBridge.activeLocalHttpPort }
 
     private val _uiState = MutableStateFlow(BrowserUiState())
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
@@ -81,6 +113,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var connectivityManager: ConnectivityManager? = null
 
     init {
+        poolManager.warmUpAsync(application)
+        _uiState.update { it.copy(webViewEngineInfo = poolManager.getEngineInfo(application)) }
+
         viewModelScope.launch {
             settingsRepo.settingsFlow.collect { settings ->
                 val prevProxy = _uiState.value.settings.proxyConfig
@@ -107,6 +142,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
+            settingsRepo.sitePermissionsFlow.collect { perms ->
+                _uiState.update { it.copy(sitePermissions = perms) }
+            }
+        }
+        viewModelScope.launch {
+            settingsRepo.extensionsFlow.collect { exts ->
+                _uiState.update { it.copy(extensions = exts) }
+            }
+        }
+        viewModelScope.launch {
+            downloadManager.downloads.collect { list ->
+                _uiState.update { it.copy(downloads = list) }
+            }
+        }
+        viewModelScope.launch {
             proxyBridge.status.collect { status ->
                 _uiState.update { it.copy(proxyStatus = status) }
             }
@@ -123,6 +173,40 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         registerNetworkCallback(application)
         proxyBridge.applyConfiguration(_uiState.value.settings.proxyConfig, _uiState.value.settings.sshConfig)
         refreshMemorySnapshot()
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = FilterListUpdater.loadCachedFilters(application)
+            _uiState.update { it.copy(filterRulesCount = count) }
+        }
+    }
+
+    fun updateAdBlockFilters() {
+        if (_uiState.value.isUpdatingFilters) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUpdatingFilters = true) }
+            val result = FilterListUpdater.syncFilterLists(getApplication()) {
+                proxyBridge.activeLocalHttpPort
+            }
+            result.onSuccess { count ->
+                _uiState.update {
+                    it.copy(
+                        isUpdatingFilters = false,
+                        filterRulesCount = count,
+                        statusToast = "Updated $count ad & tracker rules"
+                    )
+                }
+                val active = _uiState.value.activeTab
+                if (!active.isHome) {
+                    poolManager.get(active.id)?.reload()
+                }
+            }.onFailure {
+                _uiState.update {
+                    it.copy(
+                        isUpdatingFilters = false,
+                        statusToast = "Could not download filter lists — check connection"
+                    )
+                }
+            }
+        }
     }
 
     private fun registerNetworkCallback(app: Application) {
@@ -160,7 +244,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     if (tab.id == activeId) {
                         tab.copy(
                             url = resolvedUrl,
-                            title = if (tab.title == "New Tab") extractDomainLabel(resolvedUrl) else tab.title,
+                            title = if (tab.title == "New Tab" || tab.title == "Private Tab") {
+                                extractDomainLabel(resolvedUrl)
+                            } else tab.title,
                             isLoading = true,
                             progress = 10,
                             isHibernated = false,
@@ -172,16 +258,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 isTabStripExpanded = false,
                 isBarMinimized = false,
                 isDashboardOpen = false,
+                readerArticle = null,
                 navigationToken = state.navigationToken + 1
             )
         }
         refreshMemorySnapshot()
     }
 
-    fun openNewTab(initialUrl: String = "") {
+    fun openNewTab(initialUrl: String = "", isIncognito: Boolean = false) {
         val newTab = BrowserTab(
             url = initialUrl,
-            title = if (initialUrl.isBlank()) "New Tab" else extractDomainLabel(initialUrl)
+            title = when {
+                initialUrl.isNotBlank() -> extractDomainLabel(initialUrl)
+                isIncognito -> "Private Tab"
+                else -> "New Tab"
+            },
+            isIncognito = isIncognito
         )
         val currentActiveId = _uiState.value.activeTabId
         _uiState.update { state ->
@@ -191,20 +283,48 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 isTabStripExpanded = false,
                 isOmniboxOpen = initialUrl.isBlank(),
                 isBarMinimized = false,
+                isMenuSheetOpen = false,
+                readerArticle = null,
                 navigationToken = state.navigationToken + 1
             )
         }
         hibernateBackgroundTabsIfNeeded(newTab.id, currentActiveId)
     }
 
-    /**
-     * Opens a link in a background hibernated tab without leaving the current page or consuming WebView RAM.
-     */
+    fun openPrivateTab(initialUrl: String = "") {
+        openNewTab(initialUrl = initialUrl, isIncognito = true)
+    }
+
+    fun reopenLastClosedTab() {
+        val stack = _uiState.value.closedTabs
+        if (stack.isEmpty()) return
+        val restoredEntry = stack.first()
+        val reopened = BrowserTab(
+            url = restoredEntry.url,
+            title = restoredEntry.title.ifBlank { extractDomainLabel(restoredEntry.url) },
+            isDesktopMode = restoredEntry.isDesktopMode
+        )
+        val currentActiveId = _uiState.value.activeTabId
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs + reopened,
+                activeTabId = reopened.id,
+                closedTabs = state.closedTabs.drop(1),
+                isTabStripExpanded = false,
+                isMenuSheetOpen = false,
+                readerArticle = null,
+                navigationToken = state.navigationToken + 1
+            )
+        }
+        hibernateBackgroundTabsIfNeeded(reopened.id, currentActiveId)
+    }
+
     fun openBackgroundTab(url: String) {
         val bgTab = BrowserTab(
             url = url,
             title = extractDomainLabel(url),
-            isHibernated = true
+            isHibernated = true,
+            isIncognito = _uiState.value.activeTab.isIncognito
         )
         _uiState.update { state ->
             state.copy(
@@ -225,7 +345,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     if (tab.id == tabId) tab.copy(isHibernated = false, lastActiveAt = System.currentTimeMillis())
                     else tab
                 },
-                isBarMinimized = false
+                isBarMinimized = false,
+                readerArticle = null
             )
         }
         hibernateBackgroundTabsIfNeeded(tabId, prevActiveId)
@@ -240,19 +361,43 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeTab(tabId: String) {
+        val closingTab = _uiState.value.tabs.firstOrNull { it.id == tabId }
         poolManager.destroyTab(tabId)
+        val remainingAfter = _uiState.value.tabs.filterNot { it.id == tabId }
+        if (closingTab?.isIncognito == true && remainingAfter.none { it.isIncognito }) {
+            poolManager.clearCookiesAndSessionStorage()
+        }
+
         _uiState.update { state ->
-            val remaining = state.tabs.filterNot { it.id == tabId }
-            if (remaining.isEmpty()) {
+            val updatedClosed = if (closingTab != null && !closingTab.isHome && !closingTab.isIncognito) {
+                (listOf(
+                    ClosedTabEntry(
+                        title = closingTab.title,
+                        url = closingTab.url,
+                        isDesktopMode = closingTab.isDesktopMode
+                    )
+                ) + state.closedTabs).take(15)
+            } else {
+                state.closedTabs
+            }
+
+            if (remainingAfter.isEmpty()) {
                 val fresh = BrowserTab()
                 state.copy(
                     tabs = listOf(fresh),
                     activeTabId = fresh.id,
-                    isTabStripExpanded = false
+                    closedTabs = updatedClosed,
+                    isTabStripExpanded = false,
+                    readerArticle = null
                 )
             } else {
-                val newActive = if (state.activeTabId == tabId) remaining.last().id else state.activeTabId
-                state.copy(tabs = remaining, activeTabId = newActive)
+                val newActive = if (state.activeTabId == tabId) remainingAfter.last().id else state.activeTabId
+                state.copy(
+                    tabs = remainingAfter,
+                    activeTabId = newActive,
+                    closedTabs = updatedClosed,
+                    readerArticle = null
+                )
             }
         }
         refreshMemorySnapshot()
@@ -331,6 +476,30 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun adjustTextZoom(deltaPercent: Int) {
+        updateSettings { current ->
+            current.copy(textZoomPercent = (current.textZoomPercent + deltaPercent).coerceIn(75, 175))
+        }
+    }
+
+    fun requestReaderMode() {
+        val active = _uiState.value.activeTab
+        if (active.isHome) return
+        val webView = poolManager.get(active.id) ?: return
+        _uiState.update { it.copy(isMenuSheetOpen = false) }
+        extractReaderArticle(webView, active.url) { article ->
+            if (article != null) {
+                _uiState.update { it.copy(readerArticle = article) }
+            } else {
+                _uiState.update { it.copy(statusToast = "No readable article detected on this page") }
+            }
+        }
+    }
+
+    fun dismissReaderMode() {
+        _uiState.update { it.copy(readerArticle = null) }
+    }
+
     fun onTitleChanged(tabId: String, title: String) {
         _uiState.update { state ->
             state.copy(
@@ -351,8 +520,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun onPageVisited(tabId: String, url: String, title: String) {
-        if (!_uiState.value.settings.saveHistoryEnabled) return
+    fun onPageVisited(tabId: String, url: String, title: String, isIncognito: Boolean) {
+        if (isIncognito || !_uiState.value.settings.saveHistoryEnabled) return
         if (!url.startsWith("http", ignoreCase = true)) return
         if (url == lastRecordedHistoryUrl) return
         lastRecordedHistoryUrl = url
@@ -432,6 +601,146 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         refreshMemorySnapshot()
     }
 
+    fun onSystemLowMemory() {
+        val activeId = _uiState.value.activeTabId
+        val saved = poolManager.hibernateInactiveTabs(activeTabId = activeId, maxActiveWebViews = 1)
+        poolManager.trimMemoryAndCaches(clearDiskCache = false)
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.id in saved) tab.copy(isHibernated = true, savedWebState = saved[tab.id]) else tab
+                }
+            )
+        }
+        refreshMemorySnapshot()
+    }
+
+    // Download Manager actions
+    fun requestDownload(
+        url: String,
+        userAgent: String? = null,
+        contentDisposition: String? = null,
+        mimeType: String? = null
+    ) {
+        val (fileName, resolvedMime, warningReason) = downloadManager.inspectDownloadRisk(
+            url = url,
+            contentDisposition = contentDisposition,
+            mimeType = mimeType
+        )
+        if (warningReason != null) {
+            _uiState.update {
+                it.copy(
+                    pendingDownloadPrompt = PendingDownloadPrompt(
+                        url = url,
+                        fileName = fileName,
+                        mimeType = resolvedMime,
+                        userAgent = userAgent,
+                        isSuspicious = true,
+                        warningReason = warningReason
+                    )
+                )
+            }
+        } else {
+            downloadManager.enqueueDownload(
+                url = url,
+                fileName = fileName,
+                mimeType = resolvedMime,
+                isSuspicious = false,
+                suspiciousReason = null,
+                userAgent = userAgent
+            )
+            _uiState.update { it.copy(statusToast = "Downloading $fileName") }
+        }
+    }
+
+    fun confirmPendingDownload(proceed: Boolean) {
+        val pending = _uiState.value.pendingDownloadPrompt ?: return
+        _uiState.update { it.copy(pendingDownloadPrompt = null) }
+        if (proceed) {
+            downloadManager.enqueueDownload(
+                url = pending.url,
+                fileName = pending.fileName,
+                mimeType = pending.mimeType,
+                isSuspicious = pending.isSuspicious,
+                suspiciousReason = pending.warningReason,
+                userAgent = pending.userAgent
+            )
+            _uiState.update { it.copy(statusToast = "Downloading ${pending.fileName}") }
+        }
+    }
+
+    fun pauseDownload(id: String) = downloadManager.pauseDownload(id)
+    fun resumeDownload(id: String) = downloadManager.resumeDownload(id)
+    fun cancelDownload(id: String) = downloadManager.cancelDownload(id)
+    fun removeDownload(id: String) = downloadManager.removeDownload(id)
+    fun openDownload(item: DownloadItem) {
+        if (!downloadManager.openDownloadedFile(item)) {
+            _uiState.update { it.copy(statusToast = "No app installed to open ${item.fileName}") }
+        }
+    }
+
+    // Per-site Permissions
+    fun resolveSavedSitePermission(origin: String, types: List<SitePermissionType>): Boolean? {
+        val normOrigin = origin.lowercase().removePrefix("www.")
+        val entry = _uiState.value.sitePermissions.firstOrNull { it.origin == normOrigin } ?: return null
+        val decisions = types.map { entry.permissions[it] }
+        if (decisions.any { it == false }) return false
+        if (decisions.all { it == true }) return true
+        return null
+    }
+
+    fun showSitePermissionPrompt(request: PendingSitePermissionRequest) {
+        _uiState.update { it.copy(pendingSitePermission = request) }
+    }
+
+    fun dismissSitePermissionPrompt() {
+        _uiState.update { it.copy(pendingSitePermission = null) }
+    }
+
+    fun saveSitePermissionDecision(origin: String, types: List<SitePermissionType>, granted: Boolean) {
+        val normOrigin = origin.lowercase().removePrefix("www.")
+        val current = _uiState.value.sitePermissions.toMutableList()
+        val idx = current.indexOfFirst { it.origin == normOrigin }
+        val existingMap = if (idx >= 0) current[idx].permissions.toMutableMap() else mutableMapOf()
+        types.forEach { existingMap[it] = granted }
+        val updatedEntry = SitePermissionEntry(origin = normOrigin, permissions = existingMap)
+        if (idx >= 0) current[idx] = updatedEntry else current.add(0, updatedEntry)
+        viewModelScope.launch { settingsRepo.saveSitePermissions(current) }
+    }
+
+    fun updateSitePermission(origin: String, type: SitePermissionType, granted: Boolean) {
+        saveSitePermissionDecision(origin, listOf(type), granted)
+    }
+
+    fun removeSitePermissionEntry(origin: String) {
+        val next = _uiState.value.sitePermissions.filterNot { it.origin == origin }
+        viewModelScope.launch { settingsRepo.saveSitePermissions(next) }
+    }
+
+    fun clearAllSitePermissions() {
+        viewModelScope.launch { settingsRepo.saveSitePermissions(emptyList()) }
+        _uiState.update { it.copy(statusToast = "Site permissions reset") }
+    }
+
+    // Safe Browsing & External Intents
+    fun showSafeBrowsingAlert(alert: PendingSafeBrowsingAlert) {
+        _uiState.update { it.copy(pendingSafeBrowsingAlert = alert) }
+    }
+
+    fun resolveSafeBrowsingAlert(proceedUnsafe: Boolean) {
+        val alert = _uiState.value.pendingSafeBrowsingAlert ?: return
+        _uiState.update { it.copy(pendingSafeBrowsingAlert = null) }
+        if (proceedUnsafe) alert.onProceedUnsafe() else alert.onBackToSafety()
+    }
+
+    fun showExternalIntentPrompt(request: PendingExternalAppIntent) {
+        _uiState.update { it.copy(pendingExternalIntent = request) }
+    }
+
+    fun dismissExternalIntentPrompt() {
+        _uiState.update { it.copy(pendingExternalIntent = null) }
+    }
+
     fun setBarMinimized(minimized: Boolean) {
         if (_uiState.value.isBarMinimized != minimized) {
             _uiState.update { it.copy(isBarMinimized = minimized) }
@@ -457,19 +766,41 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun setDashboardOpen(open: Boolean, initialTab: Int = _uiState.value.dashboardTabIndex) {
+    fun setDashboardOpen(
+        open: Boolean,
+        destination: ControlDestination = _uiState.value.dashboardDestination
+    ) {
         if (open) refreshMemorySnapshot()
         _uiState.update {
             it.copy(
                 isDashboardOpen = open,
-                dashboardTabIndex = initialTab,
+                dashboardDestination = destination,
                 isMenuSheetOpen = false
             )
         }
     }
 
-    fun setDashboardTabIndex(index: Int) {
-        _uiState.update { it.copy(dashboardTabIndex = index) }
+    fun setDashboardDestination(destination: ControlDestination) {
+        if (destination == ControlDestination.SETTINGS_PERFORMANCE ||
+            destination == ControlDestination.SETTINGS_HOME
+        ) {
+            refreshMemorySnapshot()
+        }
+        _uiState.update { it.copy(dashboardDestination = destination) }
+    }
+
+    fun navigateDashboardBack() {
+        val current = _uiState.value.dashboardDestination
+        val isSubSettings = current == ControlDestination.SETTINGS_NETWORK ||
+            current == ControlDestination.SETTINGS_PRIVACY ||
+            current == ControlDestination.SETTINGS_APPEARANCE ||
+            current == ControlDestination.SETTINGS_PERFORMANCE ||
+            current == ControlDestination.SETTINGS_PERMISSIONS
+        if (isSubSettings) {
+            _uiState.update { it.copy(dashboardDestination = ControlDestination.SETTINGS_HOME) }
+        } else {
+            _uiState.update { it.copy(isDashboardOpen = false) }
+        }
     }
 
     fun setMenuSheetOpen(open: Boolean) {
@@ -510,17 +841,70 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun applyProxyConfig(config: ProxyConfig) {
+        val normalized = if (config.tunnelMode != TunnelMode.DIRECT) {
+            config.copy(lastProxyMode = config.tunnelMode)
+        } else {
+            config
+        }
+        _uiState.update { it.copy(settings = it.settings.copy(proxyConfig = normalized)) }
         viewModelScope.launch {
-            settingsRepo.updateSettings { it.copy(proxyConfig = config) }
-            proxyBridge.applyConfiguration(config, _uiState.value.settings.sshConfig)
-            if (config.tunnelMode == TunnelMode.SOCKS5) {
-                testSocks5Proxy(config)
+            settingsRepo.updateSettings { it.copy(proxyConfig = normalized) }
+            proxyBridge.applyConfiguration(normalized, _uiState.value.settings.sshConfig)
+            if (normalized.tunnelMode in listOf(
+                    TunnelMode.HTTP,
+                    TunnelMode.HTTPS,
+                    TunnelMode.FTP,
+                    TunnelMode.SOCKS5,
+                    TunnelMode.V2RAY
+                )
+            ) {
+                testSocks5Proxy(normalized)
             }
         }
     }
 
+    fun toggleDirectProxyQuick() {
+        val currentCfg = _uiState.value.settings.proxyConfig
+        val nextMode = if (currentCfg.tunnelMode == TunnelMode.DIRECT) {
+            currentCfg.effectiveResumeMode
+        } else {
+            TunnelMode.DIRECT
+        }
+        val nextCfg = currentCfg.copy(
+            tunnelMode = nextMode,
+            lastProxyMode = if (nextMode != TunnelMode.DIRECT) nextMode else if (currentCfg.tunnelMode != TunnelMode.DIRECT) currentCfg.tunnelMode else currentCfg.effectiveResumeMode
+        )
+        if (nextMode == TunnelMode.SSH_PROXY) {
+            val sshCfg = _uiState.value.settings.sshConfig
+            if (sshCfg.host.isBlank() || sshCfg.username.isBlank()) {
+                _uiState.update {
+                    it.copy(
+                        isDashboardOpen = true,
+                        dashboardDestination = ControlDestination.SETTINGS_NETWORK,
+                        isMenuSheetOpen = false,
+                        statusToast = "Configure SSH server details first"
+                    )
+                }
+                return
+            }
+            connectSshTunnel(sshCfg)
+            _uiState.update { it.copy(statusToast = "Switched to SSH SOCKS5") }
+            return
+        }
+        applyProxyConfig(nextCfg)
+        val label = if (nextMode == TunnelMode.DIRECT) "Direct mode" else "${nextMode.displayName} proxy active"
+        _uiState.update { it.copy(statusToast = label) }
+        val active = _uiState.value.activeTab
+        if (!active.isHome) {
+            poolManager.get(active.id)?.reload()
+        }
+    }
+
     fun connectSshTunnel(sshConfig: SshConfig) {
-        val sshProxyConfig = _uiState.value.settings.proxyConfig.copy(tunnelMode = TunnelMode.SSH_PROXY)
+        val sshProxyConfig = _uiState.value.settings.proxyConfig.copy(
+            tunnelMode = TunnelMode.SSH_PROXY,
+            lastProxyMode = TunnelMode.SSH_PROXY
+        )
         viewModelScope.launch {
             _uiState.update { it.copy(isTestingProxy = true) }
             settingsRepo.updateSettings {
@@ -538,6 +922,111 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (!active.isHome) {
             poolManager.get(active.id)?.reload()
         }
+    }
+
+    fun toggleAdBlockQuick(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                settings = it.settings.copy(adBlockEnabled = enabled),
+                statusToast = if (enabled) "Ad & Tracker Shield on" else "Ad & Tracker Shield off"
+            )
+        }
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(adBlockEnabled = enabled) }
+        }
+        val active = _uiState.value.activeTab
+        if (!active.isHome) {
+            poolManager.get(active.id)?.reload()
+        }
+    }
+
+    // PWA Home Screen Pinning & Standalone App Mode
+    fun openPwaStandalone(url: String, title: String) {
+        val appTab = BrowserTab(
+            url = url,
+            title = title.ifBlank { extractDomainLabel(url) },
+            isPwaStandalone = true
+        )
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs + appTab,
+                activeTabId = appTab.id,
+                isPwaStandaloneMode = true,
+                pwaAppTitle = title.ifBlank { extractDomainLabel(url) },
+                isOmniboxOpen = false,
+                isDashboardOpen = false,
+                isMenuSheetOpen = false,
+                navigationToken = state.navigationToken + 1
+            )
+        }
+    }
+
+    fun exitPwaStandaloneToBrowser() {
+        _uiState.update { it.copy(isPwaStandaloneMode = false) }
+    }
+
+    fun pinActiveTabAsPwa(customTitle: String) {
+        val active = _uiState.value.activeTab
+        if (active.url.isBlank()) return
+        val app = getApplication<Application>()
+        val favicon = poolManager.getFavicon(active.id)
+        val title = customTitle.trim().ifBlank { active.title.ifBlank { extractDomainLabel(active.url) } }
+        val requested = PwaShortcutHelper.requestPinPwaShortcut(
+            context = app,
+            title = title,
+            url = active.url,
+            favicon = favicon
+        )
+        _uiState.update {
+            it.copy(
+                isMenuSheetOpen = false,
+                statusToast = if (requested) "Added \"$title\" to Home screen" else "Launcher pinning is unavailable on this device"
+            )
+        }
+    }
+
+    // Browser Extensions (Userscripts: CSS + JS)
+    fun toggleExtension(id: String) {
+        val next = _uiState.value.extensions.map { ext ->
+            if (ext.id == id) ext.copy(enabled = !ext.enabled) else ext
+        }
+        viewModelScope.launch { settingsRepo.saveExtensions(next) }
+        val active = _uiState.value.activeTab
+        if (!active.isHome) {
+            poolManager.get(active.id)?.reload()
+        }
+    }
+
+    fun saveCustomExtension(
+        name: String,
+        description: String,
+        matchPattern: String,
+        cssCode: String,
+        jsCode: String
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank() || (cssCode.isBlank() && jsCode.isBlank())) return
+        val newExt = BrowserExtension(
+            name = cleanName,
+            description = description.trim().ifBlank { "Custom user script" },
+            matchPattern = matchPattern.trim().ifBlank { "*" },
+            cssCode = cssCode.trim(),
+            jsCode = jsCode.trim(),
+            enabled = true,
+            isBuiltIn = false
+        )
+        val next = listOf(newExt) + _uiState.value.extensions
+        viewModelScope.launch { settingsRepo.saveExtensions(next) }
+        _uiState.update { it.copy(statusToast = "Extension \"$cleanName\" added") }
+        val active = _uiState.value.activeTab
+        if (!active.isHome) {
+            poolManager.get(active.id)?.reload()
+        }
+    }
+
+    fun deleteExtension(id: String) {
+        val next = _uiState.value.extensions.filterNot { it.id == id && !it.isBuiltIn }
+        viewModelScope.launch { settingsRepo.saveExtensions(next) }
     }
 
     fun reconnectTunnelAndReload() {
@@ -672,6 +1161,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         refreshMemorySnapshot()
     }
 
+    fun clearCacheOnly() {
+        poolManager.trimMemoryAndCaches(clearDiskCache = true)
+        _uiState.update { it.copy(statusToast = "Page cache cleared") }
+    }
+
+    fun clearCookiesOnly() {
+        poolManager.clearCookiesAndSessionStorage()
+        _uiState.update { it.copy(statusToast = "Cookies & site storage cleared") }
+    }
+
     fun panicWipeAllData() {
         viewModelScope.launch(Dispatchers.Main) {
             poolManager.wipeAllBrowsingData(getApplication())
@@ -682,9 +1181,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 state.copy(
                     tabs = listOf(fresh),
                     activeTabId = fresh.id,
+                    closedTabs = emptyList(),
                     sessionStats = PrivacyStats(),
                     isDashboardOpen = false,
                     isMenuSheetOpen = false,
+                    readerArticle = null,
                     statusToast = "All cookies, cache, history, and tabs wiped"
                 )
             }
@@ -737,6 +1238,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
         }
         networkCallback = null
+        downloadManager.shutdown()
         poolManager.destroyAll()
         proxyBridge.shutdown()
     }

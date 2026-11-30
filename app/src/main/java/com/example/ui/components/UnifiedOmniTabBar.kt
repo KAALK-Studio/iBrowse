@@ -8,7 +8,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,7 +38,10 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,7 +80,10 @@ import com.example.viewmodel.BrowserViewModel
 fun UnifiedOmniTabBar(
     tabs: List<BrowserTab>,
     activeTab: BrowserTab,
+    closedTabsCount: Int,
     proxyStatus: ProxyStatus,
+    isProxyEnabled: Boolean,
+    isAdBlockEnabled: Boolean = true,
     totalBlockedCount: Int,
     isTabStripExpanded: Boolean,
     isMinimized: Boolean,
@@ -88,7 +93,10 @@ fun UnifiedOmniTabBar(
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onNewTab: () -> Unit,
+    onNewPrivateTab: () -> Unit,
+    onReopenClosedTab: () -> Unit,
     onCycleTab: (Int) -> Unit,
+    onToggleDirectProxy: () -> Unit,
     onOpenDashboard: () -> Unit,
     onOpenMenu: () -> Unit,
     onBack: () -> Unit,
@@ -98,7 +106,7 @@ fun UnifiedOmniTabBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -122,11 +130,14 @@ fun UnifiedOmniTabBar(
                     tabs = tabs,
                     activeTab = activeTab,
                     proxyStatus = proxyStatus,
+                    isProxyEnabled = isProxyEnabled,
+                    isAdBlockEnabled = isAdBlockEnabled,
                     totalBlockedCount = totalBlockedCount,
                     isTabStripExpanded = isTabStripExpanded,
                     onOpenOmnibox = onOpenOmnibox,
                     onToggleTabStrip = onToggleTabStrip,
                     onCycleTab = onCycleTab,
+                    onToggleDirectProxy = onToggleDirectProxy,
                     onOpenDashboard = onOpenDashboard,
                     onOpenMenu = onOpenMenu,
                     onBack = onBack,
@@ -135,7 +146,6 @@ fun UnifiedOmniTabBar(
             }
         }
 
-        // Inline Tab Strip below the top bar when toggled
         AnimatedVisibility(
             visible = isTabStripExpanded && !isMinimized,
             enter = fadeIn(tween(140)) + expandVertically(tween(150)),
@@ -146,25 +156,24 @@ fun UnifiedOmniTabBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surface),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     item(key = "new_tab_chip") {
                         Surface(
                             modifier = Modifier
-                                .height(40.dp)
+                                .height(38.dp)
                                 .testTag("strip_new_tab_button")
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .clickable(onClick = onNewTab),
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
@@ -181,6 +190,68 @@ fun UnifiedOmniTabBar(
                         }
                     }
 
+                    item(key = "new_private_tab_chip") {
+                        Surface(
+                            modifier = Modifier
+                                .height(38.dp)
+                                .testTag("strip_private_tab_button")
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(onClick = onNewPrivateTab),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VisibilityOff,
+                                    contentDescription = stringResource(R.string.new_private_tab),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.private_badge),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    if (closedTabsCount > 0) {
+                        item(key = "reopen_closed_chip") {
+                            Surface(
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .testTag("strip_reopen_closed_button")
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(onClick = onReopenClosedTab),
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Restore,
+                                        contentDescription = stringResource(R.string.reopen_closed_tab),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.reopen_closed_tab),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     itemsIndexed(tabs, key = { _, t -> t.id }) { index, tab ->
                         TabStripChip(
                             tab = tab,
@@ -191,7 +262,10 @@ fun UnifiedOmniTabBar(
                         )
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                )
             }
         }
     }
@@ -202,11 +276,14 @@ private fun FullTopBar(
     tabs: List<BrowserTab>,
     activeTab: BrowserTab,
     proxyStatus: ProxyStatus,
+    isProxyEnabled: Boolean,
+    isAdBlockEnabled: Boolean = true,
     totalBlockedCount: Int,
     isTabStripExpanded: Boolean,
     onOpenOmnibox: () -> Unit,
     onToggleTabStrip: () -> Unit,
     onCycleTab: (Int) -> Unit,
+    onToggleDirectProxy: () -> Unit,
     onOpenDashboard: () -> Unit,
     onOpenMenu: () -> Unit,
     onBack: () -> Unit,
@@ -219,12 +296,12 @@ private fun FullTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
-                .padding(horizontal = 6.dp)
+                .height(56.dp)
+                .padding(horizontal = 8.dp)
                 .testTag("unified_omni_capsule"),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            // Back button when history exists
             if (activeTab.canGoBack) {
                 IconButton(
                     onClick = onBack,
@@ -236,57 +313,18 @@ private fun FullTopBar(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = stringResource(R.string.back_cd),
                         tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
 
-            // Shield + SOCKS5 live indicator (opens dedicated Dashboard screen)
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("shield_button")
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenDashboard),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Box {
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = stringResource(R.string.shield_button_cd),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .align(Alignment.TopEnd)
-                                .clip(CircleShape)
-                                .background(proxyColor)
-                        )
-                    }
-                    if (totalBlockedCount > 0) {
-                        Text(
-                            text = totalBlockedCount.toString(),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            // Minimal Swipeable Address & Tab-Cycle Bar
+            // Sleek Pill Address Capsule (Shield Status + Security Icon + Domain + Reload)
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .height(38.dp)
+                    .height(42.dp)
                     .testTag("address_bar_pill")
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(21.dp))
                     .pointerInput(tabs.size) {
                         detectHorizontalDragGestures(
                             onDragEnd = {
@@ -299,31 +337,69 @@ private fun FullTopBar(
                         )
                     }
                     .clickable(onClick = onOpenOmnibox),
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                shape = RoundedCornerShape(21.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
+                    modifier = Modifier.padding(start = 4.dp, end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val isHttps = activeTab.url.startsWith("https://", ignoreCase = true)
-                    val isHttp = activeTab.url.startsWith("http://", ignoreCase = true)
-                    Icon(
-                        imageVector = when {
-                            isHttps -> Icons.Rounded.Lock
-                            isHttp -> Icons.Rounded.WarningAmber
-                            else -> Icons.Rounded.Public
-                        },
-                        contentDescription = null,
-                        tint = when {
-                            isHttps -> StatusConnected
-                            isHttp -> StatusWarning
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(14.dp)
-                    )
+                    // Integrated Shield + Live Tunnel Dot
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenDashboard)
+                            .testTag("shield_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = stringResource(R.string.shield_button_cd),
+                                tint = when {
+                                    !isAdBlockEnabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                    totalBlockedCount > 0 -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .align(Alignment.TopEnd)
+                                    .clip(CircleShape)
+                                    .background(proxyColor)
+                            )
+                        }
+                    }
+
+                    if (activeTab.isIncognito) {
+                        Icon(
+                            imageVector = Icons.Rounded.VisibilityOff,
+                            contentDescription = stringResource(R.string.private_badge),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    } else {
+                        val isHttps = activeTab.url.startsWith("https://", ignoreCase = true)
+                        val isHttp = activeTab.url.startsWith("http://", ignoreCase = true)
+                        Icon(
+                            imageVector = when {
+                                isHttps -> Icons.Rounded.Lock
+                                isHttp -> Icons.Rounded.WarningAmber
+                                else -> Icons.Rounded.Public
+                            },
+                            contentDescription = null,
+                            tint = when {
+                                isHttps -> StatusConnected
+                                isHttp -> StatusWarning
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
 
                     Text(
                         text = if (activeTab.isHome) {
@@ -336,7 +412,7 @@ private fun FullTopBar(
                         } else {
                             MaterialTheme.typography.bodyMedium.copy(
                                 fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 12.5.sp
+                                fontSize = 13.sp
                             )
                         },
                         color = if (activeTab.isHome) {
@@ -350,48 +426,78 @@ private fun FullTopBar(
                     )
 
                     if (!activeTab.isHome) {
-                        Icon(
-                            imageVector = if (activeTab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                            contentDescription = if (activeTab.isLoading) {
-                                stringResource(R.string.stop_cd)
-                            } else {
-                                stringResource(R.string.reload_cd)
-                            },
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Box(
                             modifier = Modifier
-                                .size(26.dp)
+                                .size(32.dp)
                                 .clip(CircleShape)
-                                .clickable(onClick = onReloadOrStop)
-                                .padding(4.dp)
-                        )
+                                .clickable(onClick = onReloadOrStop),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (activeTab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                                contentDescription = if (activeTab.isLoading) {
+                                    stringResource(R.string.stop_cd)
+                                } else {
+                                    stringResource(R.string.reload_cd)
+                                },
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.width(4.dp))
+            // Quick Direct <-> Proxy Toggle (Circular)
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("quick_proxy_toggle_button")
+                    .clip(CircleShape)
+                    .clickable(onClick = onToggleDirectProxy),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isProxyEnabled) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isProxyEnabled) Icons.Rounded.VpnLock else Icons.Rounded.Public,
+                        contentDescription = stringResource(R.string.quick_proxy_toggle_cd),
+                        tint = if (isProxyEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
 
-            // Compact Tab Counter Chip
+            // Circular Tab Counter Button
             Box(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .testTag("tabs_pill_button")
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(CircleShape)
                     .clickable(onClick = onToggleTabStrip),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .size(23.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(26.dp)
+                        .clip(CircleShape)
                         .background(
                             if (isTabStripExpanded) MaterialTheme.colorScheme.primaryContainer
                             else Color.Transparent
                         )
                         .border(
-                            width = 1.5.dp,
+                            width = 1.6.dp,
                             color = if (isTabStripExpanded) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurface,
-                            shape = RoundedCornerShape(6.dp)
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            shape = CircleShape
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -415,7 +521,7 @@ private fun FullTopBar(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = stringResource(R.string.menu_button_cd),
                     tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
@@ -427,10 +533,13 @@ private fun FullTopBar(
                     .fillMaxWidth()
                     .height(2.dp),
                 color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                trackColor = Color.Transparent
             )
-        } else {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+        } else if (!activeTab.isHome) {
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+            )
         }
     }
 }
@@ -450,7 +559,7 @@ private fun MinimizedTopStrip(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(28.dp)
+                .height(26.dp)
                 .testTag("minimized_omni_pill")
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures(
@@ -464,7 +573,7 @@ private fun MinimizedTopStrip(
                     )
                 }
                 .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -489,7 +598,10 @@ private fun MinimizedTopStrip(
                 color = MaterialTheme.colorScheme.primary
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+        )
     }
 }
 
@@ -503,28 +615,31 @@ private fun TabStripChip(
 ) {
     Surface(
         modifier = Modifier
-            .height(40.dp)
-            .widthIn(min = 120.dp, max = 176.dp)
+            .height(38.dp)
+            .widthIn(min = 118.dp, max = 176.dp)
             .testTag("tab_chip_${tab.id}")
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onSelect),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(14.dp),
         color = if (isActive) {
-            MaterialTheme.colorScheme.surfaceVariant
+            MaterialTheme.colorScheme.primaryContainer
         } else {
-            MaterialTheme.colorScheme.background
-        },
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-        )
+            MaterialTheme.colorScheme.surfaceVariant
+        }
     ) {
         Row(
             modifier = Modifier.padding(start = 10.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (tab.isHibernated) {
+            if (tab.isIncognito) {
+                Icon(
+                    imageVector = Icons.Rounded.VisibilityOff,
+                    contentDescription = stringResource(R.string.private_badge),
+                    tint = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(13.dp)
+                )
+            } else if (tab.isHibernated) {
                 Icon(
                     imageVector = Icons.Rounded.Bedtime,
                     contentDescription = null,
@@ -535,7 +650,7 @@ private fun TabStripChip(
                 Text(
                     text = index.toString(),
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -544,7 +659,7 @@ private fun TabStripChip(
                     if (tab.url.isBlank()) "New Tab" else BrowserViewModel.extractDomainLabel(tab.url)
                 },
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -553,13 +668,14 @@ private fun TabStripChip(
             IconButton(
                 onClick = onClose,
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(30.dp)
                     .testTag("close_tab_${tab.id}")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = stringResource(R.string.close_tab_cd),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(14.dp)
                 )
             }
@@ -574,6 +690,6 @@ fun proxyDotColor(status: ProxyStatus): Color {
         is ProxyStatus.BridgeReady, is ProxyStatus.SshConnecting -> MaterialTheme.colorScheme.primary
         is ProxyStatus.Unreachable -> StatusWarning
         is ProxyStatus.Error -> StatusError
-        is ProxyStatus.Direct -> MaterialTheme.colorScheme.onSurfaceVariant
+        is ProxyStatus.Direct -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
     }
 }

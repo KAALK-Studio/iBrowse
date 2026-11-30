@@ -1,11 +1,15 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.ActionMode
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.Toast
+import java.lang.ref.WeakReference
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,13 +27,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,30 +59,39 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.model.ControlDestination
 import com.example.model.JsDialogRequest
+import com.example.model.PendingSitePermissionRequest
 import com.example.model.ProxyStatus
+import com.example.model.SitePermissionType
+import com.example.pwa.PwaShortcutHelper
 import com.example.ui.components.BrowserMenuSheet
 import com.example.ui.components.DashboardScreen
 import com.example.ui.components.FindInPageBar
 import com.example.ui.components.LinkContextMenuDialog
 import com.example.ui.components.OmniboxOverlay
+import com.example.ui.components.ReaderModeOverlay
 import com.example.ui.components.StartPageScreen
 import com.example.ui.components.UnifiedOmniTabBar
 import com.example.ui.theme.SayebanTheme
+import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusWarning
 import com.example.viewmodel.BrowserViewModel
 import com.example.webview.SayebanWebViewHost
-import com.example.webview.triggerSystemDownload
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: BrowserViewModel by viewModels()
+    private var activeFloatingActionModeRef: WeakReference<ActionMode>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,8 +100,33 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             SayebanTheme {
-                IBrowseApp(viewModel = viewModel)
+                IBrowseApp(
+                    viewModel = viewModel,
+                    onFinishFloatingActionMode = ::finishActiveFloatingActionMode
+                )
             }
+        }
+    }
+
+    override fun onActionModeStarted(mode: ActionMode?) {
+        super.onActionModeStarted(mode)
+        if (mode != null && mode.type == ActionMode.TYPE_FLOATING) {
+            activeFloatingActionModeRef = WeakReference(mode)
+        }
+    }
+
+    override fun onActionModeFinished(mode: ActionMode?) {
+        if (mode != null && activeFloatingActionModeRef?.get() === mode) {
+            activeFloatingActionModeRef = null
+        }
+        super.onActionModeFinished(mode)
+    }
+
+    private fun finishActiveFloatingActionMode() {
+        val mode = activeFloatingActionModeRef?.get()
+        activeFloatingActionModeRef = null
+        if (mode != null) {
+            runCatching { mode.finish() }
         }
     }
 
@@ -91,22 +135,80 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            viewModel.onSystemLowMemory()
+        }
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_VIEW) {
             val url = intent.dataString
             if (!url.isNullOrBlank()) {
-                viewModel.openNewTab(url)
+                val isPwa = intent.getBooleanExtra(PwaShortcutHelper.EXTRA_PWA_MODE, false)
+                val pwaTitle = intent.getStringExtra(PwaShortcutHelper.EXTRA_PWA_TITLE).orEmpty()
+                if (isPwa) {
+                    viewModel.openPwaStandalone(url, pwaTitle)
+                } else {
+                    viewModel.openNewTab(url)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun IBrowseApp(viewModel: BrowserViewModel) {
+private fun IBrowseApp(
+    viewModel: BrowserViewModel,
+    onFinishFloatingActionMode: () -> Unit = {}
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val textToolbar = LocalTextToolbar.current
     var fullscreenVideoView by remember { mutableStateOf<View?>(null) }
+    var showPwaInstallDialog by remember { mutableStateOf(false) }
+
+    var pendingOsGrantCallback by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingOsDenyCallback by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val runtimePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val allGranted = results.values.isNotEmpty() && results.values.all { it }
+        if (allGranted) {
+            pendingOsGrantCallback?.invoke()
+        } else {
+            pendingOsDenyCallback?.invoke()
+        }
+        pendingOsGrantCallback = null
+        pendingOsDenyCallback = null
+    }
+
+    fun grantWithOsCheck(
+        types: List<SitePermissionType>,
+        onGrant: () -> Unit,
+        onDeny: () -> Unit
+    ) {
+        val needed = types.map { type ->
+            when (type) {
+                SitePermissionType.CAMERA -> Manifest.permission.CAMERA
+                SitePermissionType.MICROPHONE -> Manifest.permission.RECORD_AUDIO
+                SitePermissionType.LOCATION -> Manifest.permission.ACCESS_FINE_LOCATION
+            }
+        }.distinct().filter { perm ->
+            ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
+        }
+
+        if (needed.isEmpty()) {
+            onGrant()
+        } else {
+            pendingOsGrantCallback = onGrant
+            pendingOsDenyCallback = onDeny
+            runtimePermissionLauncher.launch(needed.toTypedArray())
+        }
+    }
 
     val fileChooserLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -122,24 +224,42 @@ private fun IBrowseApp(viewModel: BrowserViewModel) {
     }
 
     val shouldHandleBack = fullscreenVideoView != null ||
+        showPwaInstallDialog ||
+        state.readerArticle != null ||
         state.isDashboardOpen ||
         state.isOmniboxOpen ||
         state.isFindInPageOpen ||
         state.isTabStripExpanded ||
-        state.activeTab.canGoBack
+        state.activeTab.canGoBack ||
+        state.isPwaStandaloneMode
 
     BackHandler(enabled = shouldHandleBack) {
         when {
             fullscreenVideoView != null -> fullscreenVideoView = null
-            state.isDashboardOpen -> viewModel.setDashboardOpen(false)
+            showPwaInstallDialog -> showPwaInstallDialog = false
+            state.readerArticle != null -> viewModel.dismissReaderMode()
+            state.isDashboardOpen -> viewModel.navigateDashboardBack()
             state.isOmniboxOpen -> viewModel.setOmniboxOpen(false)
             state.isFindInPageOpen -> viewModel.setFindInPageOpen(false)
             state.isTabStripExpanded -> viewModel.toggleTabStripExpanded()
-            else -> viewModel.goBack()
+            state.activeTab.canGoBack -> viewModel.goBack()
+            state.isPwaStandaloneMode -> viewModel.exitPwaStandaloneToBrowser()
         }
     }
 
     val activeTab = state.activeTab
+    val isOverlayOpen = state.isOmniboxOpen ||
+        state.isDashboardOpen ||
+        state.isMenuSheetOpen ||
+        state.readerArticle != null ||
+        state.contextMenuTarget != null
+
+    LaunchedEffect(isOverlayOpen, activeTab.id, activeTab.isHome) {
+        if (textToolbar.status == TextToolbarStatus.Shown) {
+            textToolbar.hide()
+        }
+        onFinishFloatingActionMode()
+    }
 
     Box(
         modifier = Modifier
@@ -151,29 +271,43 @@ private fun IBrowseApp(viewModel: BrowserViewModel) {
                 .fillMaxSize()
                 .navigationBarsPadding()
         ) {
-            if (!state.isOmniboxOpen && !state.isDashboardOpen && fullscreenVideoView == null) {
-                UnifiedOmniTabBar(
-                    tabs = state.tabs,
-                    activeTab = activeTab,
-                    proxyStatus = state.proxyStatus,
-                    totalBlockedCount = state.sessionStats.totalBlocked,
-                    isTabStripExpanded = state.isTabStripExpanded,
-                    isMinimized = state.isBarMinimized,
-                    onExpandBar = { viewModel.setBarMinimized(false) },
-                    onOpenOmnibox = { viewModel.setOmniboxOpen(true) },
-                    onToggleTabStrip = viewModel::toggleTabStripExpanded,
-                    onSelectTab = viewModel::selectTab,
-                    onCloseTab = viewModel::closeTab,
-                    onNewTab = { viewModel.openNewTab() },
-                    onCycleTab = viewModel::cycleTab,
-                    onOpenDashboard = { viewModel.setDashboardOpen(true, 0) },
-                    onOpenMenu = { viewModel.setMenuSheetOpen(true) },
-                    onBack = { viewModel.goBack() },
-                    onReloadOrStop = viewModel::reloadOrStop
-                )
+            if (!state.isOmniboxOpen && !state.isDashboardOpen && state.readerArticle == null && fullscreenVideoView == null) {
+                if (state.isPwaStandaloneMode) {
+                    PwaStandaloneHeader(
+                        title = state.pwaAppTitle.ifBlank { activeTab.title },
+                        onOpenInBrowser = viewModel::exitPwaStandaloneToBrowser,
+                        onOpenMenu = { viewModel.setMenuSheetOpen(true) }
+                    )
+                } else {
+                    UnifiedOmniTabBar(
+                        tabs = state.tabs,
+                        activeTab = activeTab,
+                        closedTabsCount = state.closedTabs.size,
+                        proxyStatus = state.proxyStatus,
+                        isProxyEnabled = state.settings.proxyConfig.enabled,
+                        isAdBlockEnabled = state.settings.adBlockEnabled,
+                        totalBlockedCount = state.sessionStats.totalBlocked,
+                        isTabStripExpanded = state.isTabStripExpanded,
+                        isMinimized = state.isBarMinimized,
+                        onExpandBar = { viewModel.setBarMinimized(false) },
+                        onOpenOmnibox = { viewModel.setOmniboxOpen(true) },
+                        onToggleTabStrip = viewModel::toggleTabStripExpanded,
+                        onSelectTab = viewModel::selectTab,
+                        onCloseTab = viewModel::closeTab,
+                        onNewTab = { viewModel.openNewTab() },
+                        onNewPrivateTab = { viewModel.openPrivateTab() },
+                        onReopenClosedTab = viewModel::reopenLastClosedTab,
+                        onCycleTab = viewModel::cycleTab,
+                        onToggleDirectProxy = viewModel::toggleDirectProxyQuick,
+                        onOpenDashboard = { viewModel.setDashboardOpen(true, ControlDestination.SETTINGS_HOME) },
+                        onOpenMenu = { viewModel.setMenuSheetOpen(true) },
+                        onBack = { viewModel.goBack() },
+                        onReloadOrStop = viewModel::reloadOrStop
+                    )
+                }
             }
 
-            AnimatedVisibility(visible = state.isFindInPageOpen && !state.isDashboardOpen) {
+            AnimatedVisibility(visible = state.isFindInPageOpen && !state.isDashboardOpen && state.readerArticle == null) {
                 FindInPageBar(
                     query = state.findQuery,
                     onQueryChange = viewModel::updateFindQuery,
@@ -189,12 +323,12 @@ private fun IBrowseApp(viewModel: BrowserViewModel) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 6.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.7f))
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.35f))
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Row(
@@ -223,7 +357,7 @@ private fun IBrowseApp(viewModel: BrowserViewModel) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 TextButton(
-                                    onClick = { viewModel.setDashboardOpen(true, 0) },
+                                    onClick = { viewModel.setDashboardOpen(true, ControlDestination.SETTINGS_NETWORK) },
                                     modifier = Modifier.testTag("banner_socks5_settings")
                                 ) {
                                     Text(stringResource(R.string.socks5_open_settings))
@@ -290,6 +424,28 @@ private fun IBrowseApp(viewModel: BrowserViewModel) {
                         onRendererCrashed = viewModel::onRendererCrashed,
                         onMainFrameError = viewModel::onMainFrameError,
                         onMainFrameSuccess = viewModel::onMainFrameSuccess,
+                        onSafeBrowsingAlert = viewModel::showSafeBrowsingAlert,
+                        onSitePermissionRequested = { origin, types, onGrant, onDeny ->
+                            when (viewModel.resolveSavedSitePermission(origin, types)) {
+                                false -> onDeny()
+                                true -> grantWithOsCheck(types, onGrant, onDeny)
+                                null -> viewModel.showSitePermissionPrompt(
+                                    PendingSitePermissionRequest(
+                                        origin = origin,
+                                        requestedTypes = types,
+                                        onGrant = { grantWithOsCheck(types, onGrant, onDeny) },
+                                        onDeny = onDeny
+                                    )
+                                )
+                            }
+                        },
+                        onExternalAppRequested = viewModel::showExternalIntentPrompt,
+                        onDownloadRequested = { url, userAgent, contentDisposition, mimeType ->
+                            viewModel.requestDownload(url, userAgent, contentDisposition, mimeType)
+                        },
+                        extensions = state.extensions,
+                        onOpenNewTabRequested = { url -> viewModel.openNewTab(url) },
+                        isOverlayActive = isOverlayOpen,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -312,22 +468,40 @@ private fun IBrowseApp(viewModel: BrowserViewModel) {
         }
 
         AnimatedVisibility(
+            visible = state.readerArticle != null,
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(110))
+        ) {
+            state.readerArticle?.let { article ->
+                ReaderModeOverlay(
+                    article = article,
+                    onClose = viewModel::dismissReaderMode
+                )
+            }
+        }
+
+        AnimatedVisibility(
             visible = state.isDashboardOpen,
             enter = fadeIn(tween(140)),
             exit = fadeOut(tween(120))
         ) {
             DashboardScreen(
-                selectedTabIndex = state.dashboardTabIndex,
+                destination = state.dashboardDestination,
                 activePageUrl = activeTab.url,
                 settings = state.settings,
                 sessionStats = state.sessionStats,
                 proxyStatus = state.proxyStatus,
                 isTestingProxy = state.isTestingProxy,
                 memorySnapshot = state.memorySnapshot,
+                webViewEngineInfo = state.webViewEngineInfo,
                 bookmarks = state.bookmarks,
                 history = state.history,
                 credentials = state.credentials,
-                onSelectTabIndex = viewModel::setDashboardTabIndex,
+                downloads = state.downloads,
+                sitePermissions = state.sitePermissions,
+                extensions = state.extensions,
+                onSelectDestination = viewModel::setDashboardDestination,
+                onNavigateBack = viewModel::navigateDashboardBack,
                 onClose = { viewModel.setDashboardOpen(false) },
                 onNavigateUrl = viewModel::navigateToInput,
                 onRemoveBookmark = viewModel::removeBookmark,
@@ -342,7 +516,23 @@ private fun IBrowseApp(viewModel: BrowserViewModel) {
                 onConnectSsh = viewModel::connectSshTunnel,
                 onDisconnectTunnel = viewModel::disableProxyTemporarily,
                 onTrimMemory = viewModel::trimMemoryNow,
-                onPanicWipe = viewModel::panicWipeAllData
+                onClearCacheOnly = viewModel::clearCacheOnly,
+                onClearCookiesOnly = viewModel::clearCookiesOnly,
+                onPanicWipe = viewModel::panicWipeAllData,
+                onPauseDownload = viewModel::pauseDownload,
+                onResumeDownload = viewModel::resumeDownload,
+                onCancelDownload = viewModel::cancelDownload,
+                onRemoveDownload = viewModel::removeDownload,
+                onOpenDownload = viewModel::openDownload,
+                onUpdateSitePermission = viewModel::updateSitePermission,
+                onRemoveSitePermission = viewModel::removeSitePermissionEntry,
+                onClearSitePermissions = viewModel::clearAllSitePermissions,
+                onToggleExtension = viewModel::toggleExtension,
+                onSaveCustomExtension = viewModel::saveCustomExtension,
+                onDeleteExtension = viewModel::deleteExtension,
+                filterRulesCount = state.filterRulesCount,
+                isUpdatingFilters = state.isUpdatingFilters,
+                onUpdateFilterLists = viewModel::updateAdBlockFilters
             )
         }
 
@@ -375,9 +565,15 @@ private fun IBrowseApp(viewModel: BrowserViewModel) {
         BrowserMenuSheet(
             activeTab = activeTab,
             settings = state.settings,
+            proxyStatus = state.proxyStatus,
+            totalBlockedCount = state.sessionStats.totalBlocked,
+            enabledExtensionsCount = state.extensions.count { it.enabled },
             isBookmarked = isBookmarked,
+            canReopenClosed = state.closedTabs.isNotEmpty(),
             onDismiss = { viewModel.setMenuSheetOpen(false) },
             onNewTab = { viewModel.openNewTab() },
+            onNewPrivateTab = { viewModel.openPrivateTab() },
+            onReopenClosedTab = viewModel::reopenLastClosedTab,
             onForward = viewModel::goForward,
             onReload = viewModel::reloadOrStop,
             onToggleBookmark = viewModel::toggleBookmarkForActiveTab,
@@ -394,8 +590,60 @@ private fun IBrowseApp(viewModel: BrowserViewModel) {
             onToggleForceDarkWeb = { dark ->
                 viewModel.updateSettings { it.copy(forceDarkWebContent = dark) }
             },
+            onAdjustTextZoom = viewModel::adjustTextZoom,
+            onOpenReaderMode = viewModel::requestReaderMode,
             onOpenFindInPage = { viewModel.setFindInPageOpen(true) },
-            onOpenDashboardTab = { tabIdx -> viewModel.setDashboardOpen(true, tabIdx) }
+            onInstallPwa = {
+                viewModel.setMenuSheetOpen(false)
+                showPwaInstallDialog = true
+            },
+            onToggleDirectProxy = viewModel::toggleDirectProxyQuick,
+            onToggleAdBlock = viewModel::toggleAdBlockQuick,
+            onOpenDestination = { dest -> viewModel.setDashboardOpen(true, dest) }
+        )
+    }
+
+    if (showPwaInstallDialog && !activeTab.isHome) {
+        val defaultName = remember(activeTab.id, activeTab.title, activeTab.url) {
+            activeTab.title.ifBlank { BrowserViewModel.extractDomainLabel(activeTab.url) }
+        }
+        var pwaAppName by remember(defaultName) { mutableStateOf(defaultName) }
+        AlertDialog(
+            onDismissRequest = { showPwaInstallDialog = false },
+            title = { Text(stringResource(R.string.install_pwa_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = pwaAppName,
+                        onValueChange = { pwaAppName = it },
+                        label = { Text(stringResource(R.string.install_pwa_app_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("pwa_name_input")
+                    )
+                    Text(
+                        text = BrowserViewModel.extractDomainLabel(activeTab.url),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.pinActiveTabAsPwa(pwaAppName)
+                        showPwaInstallDialog = false
+                    },
+                    enabled = pwaAppName.isNotBlank(),
+                    modifier = Modifier.testTag("pwa_install_confirm_button")
+                ) {
+                    Text(stringResource(R.string.install_pwa_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPwaInstallDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
         )
     }
 
@@ -417,7 +665,7 @@ private fun IBrowseApp(viewModel: BrowserViewModel) {
                 context.startActivity(Intent.createChooser(shareIntent, "Share link"))
             },
             onDownloadUrl = { url ->
-                triggerSystemDownload(context, url)
+                viewModel.requestDownload(url)
             }
         )
     }
@@ -426,6 +674,141 @@ private fun IBrowseApp(viewModel: BrowserViewModel) {
         JsBridgeDialog(
             request = req,
             onDone = viewModel::clearJsDialog
+        )
+    }
+
+    state.pendingSafeBrowsingAlert?.let { alert ->
+        AlertDialog(
+            onDismissRequest = { viewModel.resolveSafeBrowsingAlert(false) },
+            title = { Text(stringResource(R.string.safe_browsing_alert_title), color = StatusError) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(alert.threatDescription)
+                    Text(
+                        text = alert.url,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { viewModel.resolveSafeBrowsingAlert(false) },
+                    modifier = Modifier.testTag("safebrowsing_back_btn")
+                ) {
+                    Text(stringResource(R.string.safe_browsing_back_btn))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.resolveSafeBrowsingAlert(true) },
+                    modifier = Modifier.testTag("safebrowsing_proceed_btn")
+                ) {
+                    Text(stringResource(R.string.safe_browsing_proceed_btn), color = StatusWarning)
+                }
+            }
+        )
+    }
+
+    state.pendingSitePermission?.let { req ->
+        val labels = req.requestedTypes.joinToString(", ") { it.label }
+        AlertDialog(
+            onDismissRequest = {
+                viewModel.saveSitePermissionDecision(req.origin, req.requestedTypes, false)
+                req.onDeny()
+                viewModel.dismissSitePermissionPrompt()
+            },
+            title = { Text(stringResource(R.string.site_perm_title)) },
+            text = {
+                Text("${req.origin} requests access to: $labels")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.saveSitePermissionDecision(req.origin, req.requestedTypes, true)
+                        req.onGrant()
+                        viewModel.dismissSitePermissionPrompt()
+                    },
+                    modifier = Modifier.testTag("site_perm_allow_btn")
+                ) {
+                    Text(stringResource(R.string.site_perm_allow))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.saveSitePermissionDecision(req.origin, req.requestedTypes, false)
+                        req.onDeny()
+                        viewModel.dismissSitePermissionPrompt()
+                    },
+                    modifier = Modifier.testTag("site_perm_deny_btn")
+                ) {
+                    Text(stringResource(R.string.site_perm_deny))
+                }
+            }
+        )
+    }
+
+    state.pendingExternalIntent?.let { req ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissExternalIntentPrompt,
+            title = { Text(stringResource(R.string.external_app_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Target: ${req.targetLabel}")
+                    Text(
+                        text = req.url,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        runCatching { context.startActivity(req.intent) }
+                            .onFailure {
+                                Toast.makeText(context, "No app available to open this link", Toast.LENGTH_SHORT).show()
+                            }
+                        viewModel.dismissExternalIntentPrompt()
+                    },
+                    modifier = Modifier.testTag("external_app_open_btn")
+                ) {
+                    Text(stringResource(R.string.external_app_open_btn))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissExternalIntentPrompt) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    state.pendingDownloadPrompt?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { viewModel.confirmPendingDownload(false) },
+            title = { Text(stringResource(R.string.suspicious_download_title), color = StatusWarning) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(pending.fileName, style = MaterialTheme.typography.titleSmall)
+                    Text(pending.warningReason.orEmpty())
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { viewModel.confirmPendingDownload(true) },
+                    modifier = Modifier.testTag("download_proceed_risky_btn")
+                ) {
+                    Text(stringResource(R.string.suspicious_download_btn), color = StatusWarning)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.confirmPendingDownload(false) }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
         )
     }
 }
@@ -485,4 +868,57 @@ private fun JsBridgeDialog(
             }
         } else null
     )
+}
+
+@Composable
+private fun PwaStandaloneHeader(
+    title: String,
+    onOpenInBrowser: () -> Unit,
+    onOpenMenu: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = title.ifBlank { "Web App" },
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = onOpenInBrowser,
+                modifier = Modifier.testTag("pwa_open_in_browser_button")
+            ) {
+                androidx.compose.material3.Icon(
+                    imageVector = Icons.Rounded.OpenInBrowser,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(stringResource(R.string.pwa_open_in_browser))
+            }
+            androidx.compose.material3.IconButton(
+                onClick = onOpenMenu,
+                modifier = Modifier.size(36.dp)
+            ) {
+                androidx.compose.material3.Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = stringResource(R.string.menu_button_cd),
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    }
 }

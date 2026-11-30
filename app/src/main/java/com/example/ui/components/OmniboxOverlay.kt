@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +30,6 @@ import androidx.compose.material.icons.rounded.ContentPasteGo
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +38,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +50,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
@@ -74,6 +76,8 @@ fun OmniboxOverlay(
     modifier: Modifier = Modifier
 ) {
     val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val textToolbar = LocalTextToolbar.current
     var textValue by remember(initialUrl) {
         mutableStateOf(
             TextFieldValue(
@@ -81,6 +85,12 @@ fun OmniboxOverlay(
                 selection = TextRange(0, initialUrl.length)
             )
         )
+    }
+
+    val hideToolbarSafely = {
+        if (textToolbar.status == TextToolbarStatus.Shown) {
+            textToolbar.hide()
+        }
     }
 
     val clipboardText = LocalClipboardManager.current.getText()?.text?.trim().orEmpty()
@@ -94,6 +104,12 @@ fun OmniboxOverlay(
 
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            hideToolbarSafely()
+        }
     }
 
     Surface(
@@ -127,7 +143,7 @@ fun OmniboxOverlay(
                         )
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(22.dp),
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Rounded.Search,
@@ -138,7 +154,10 @@ fun OmniboxOverlay(
                     trailingIcon = {
                         if (textValue.text.isNotEmpty()) {
                             IconButton(
-                                onClick = { textValue = TextFieldValue("") },
+                                onClick = {
+                                    hideToolbarSafely()
+                                    textValue = TextFieldValue("")
+                                },
                                 modifier = Modifier.testTag("omnibox_clear_button")
                             ) {
                                 Icon(
@@ -154,23 +173,31 @@ fun OmniboxOverlay(
                         imeAction = ImeAction.Go
                     ),
                     keyboardActions = KeyboardActions(
-                        onGo = { onNavigate(textValue.text) }
+                        onGo = {
+                            hideToolbarSafely()
+                            focusManager.clearFocus(force = true)
+                            onNavigate(textValue.text)
+                        }
                     ),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface
+                        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                        unfocusedBorderColor = MaterialTheme.colorScheme.surfaceVariant,
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
                     )
                 )
 
                 Surface(
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(48.dp)
                         .testTag("omnibox_go_button")
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onNavigate(textValue.text) },
-                    shape = RoundedCornerShape(12.dp),
+                        .clip(CircleShape)
+                        .clickable {
+                            hideToolbarSafely()
+                            focusManager.clearFocus(force = true)
+                            onNavigate(textValue.text)
+                        },
+                    shape = CircleShape,
                     color = MaterialTheme.colorScheme.primary
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -183,7 +210,11 @@ fun OmniboxOverlay(
                 }
 
                 IconButton(
-                    onClick = onDismiss,
+                    onClick = {
+                        hideToolbarSafely()
+                        focusManager.clearFocus(force = true)
+                        onDismiss()
+                    },
                     modifier = Modifier.testTag("omnibox_close_button")
                 ) {
                     Icon(
@@ -194,7 +225,7 @@ fun OmniboxOverlay(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -205,7 +236,11 @@ fun OmniboxOverlay(
                         selected = engine == selectedSearchEngine,
                         onClick = { onSelectSearchEngine(engine) },
                         label = { Text(engine.displayName) },
+                        shape = RoundedCornerShape(16.dp),
+                        border = null,
                         colors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                         )
@@ -213,24 +248,21 @@ fun OmniboxOverlay(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             if (clipboardText.isNotEmpty() && clipboardText != initialUrl) {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 8.dp)
+                        .padding(bottom = 10.dp)
                         .testTag("paste_and_go_chip")
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable { onNavigate(clipboardText) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -260,17 +292,16 @@ fun OmniboxOverlay(
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(filteredBookmarks, key = { it.id }) { item ->
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .clickable { onNavigate(item.url) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

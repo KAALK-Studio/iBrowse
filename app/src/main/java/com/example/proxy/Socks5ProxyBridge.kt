@@ -1,5 +1,6 @@
 package com.example.proxy
 
+import android.util.Base64
 import android.util.Log
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
@@ -35,6 +36,8 @@ import java.net.Socket
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executor
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /**
  * Dual-mode local proxy bridge for WebKit with self-healing resilience:
@@ -73,6 +76,13 @@ class Socks5ProxyBridge {
 
     private val _tunnelRecovered = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val tunnelRecovered: SharedFlow<Unit> = _tunnelRecovered.asSharedFlow()
+
+    val activeLocalHttpPort: Int?
+        get() {
+            if (currentConfig.tunnelMode == TunnelMode.DIRECT) return null
+            val port = httpBridgeSocket?.takeIf { !it.isClosed }?.localPort ?: return null
+            return if (port > 0) port else null
+        }
 
     private val directExecutor = Executor { runnable -> runnable.run() }
 
@@ -131,7 +141,11 @@ class Socks5ProxyBridge {
                             } else false
                         }
                     }
-                    TunnelMode.SOCKS5 -> {
+                    TunnelMode.HTTP,
+                    TunnelMode.HTTPS,
+                    TunnelMode.FTP,
+                    TunnelMode.SOCKS5,
+                    TunnelMode.V2RAY -> {
                         testConnection(currentConfig) is ProxyStatus.Connected
                     }
                     TunnelMode.DIRECT -> false
@@ -168,7 +182,11 @@ class Socks5ProxyBridge {
                         }
                     }
                 }
-                TunnelMode.SOCKS5 -> {
+                TunnelMode.HTTP,
+                TunnelMode.HTTPS,
+                TunnelMode.FTP,
+                TunnelMode.SOCKS5,
+                TunnelMode.V2RAY -> {
                     if (_status.value is ProxyStatus.Unreachable || _status.value is ProxyStatus.Error) {
                         testConnection(currentConfig)
                     }
@@ -179,7 +197,7 @@ class Socks5ProxyBridge {
     }
 
     /**
-     * Immediately heals the active tunnel (SSH or SOCKS5). Used by inline 1-tap Reconnect UI
+     * Immediately heals the active tunnel. Used by inline 1-tap Reconnect UI
      * or when WebView catches a main-frame proxy failure.
      */
     suspend fun reconnectNow(): Boolean = withContext(Dispatchers.IO) {
@@ -223,7 +241,11 @@ class Socks5ProxyBridge {
                     }
                 )
             }
-            TunnelMode.SOCKS5 -> {
+            TunnelMode.HTTP,
+            TunnelMode.HTTPS,
+            TunnelMode.FTP,
+            TunnelMode.SOCKS5,
+            TunnelMode.V2RAY -> {
                 val httpPort = ensureHttpBridgeRunning()
                 if (httpPort <= 0) return@withContext false
                 applyWebViewProxy(httpPort, currentConfig.bypassLocalAddresses)
@@ -245,21 +267,27 @@ class Socks5ProxyBridge {
                 clearWebViewProxy()
                 updateStatus(ProxyStatus.Direct)
             }
-            TunnelMode.SOCKS5 -> {
+            TunnelMode.HTTP,
+            TunnelMode.HTTPS,
+            TunnelMode.FTP,
+            TunnelMode.SOCKS5,
+            TunnelMode.V2RAY -> {
                 cancelAutoHeal()
                 stopSocks5Server()
                 sshManager.disconnect()
                 val port = ensureHttpBridgeRunning()
                 if (port <= 0) {
-                    updateStatus(ProxyStatus.Error("Failed to start local SOCKS5 bridge"))
+                    updateStatus(ProxyStatus.Error("Failed to start local ${config.tunnelMode.displayName} bridge"))
                     return
                 }
                 applyWebViewProxy(port, config.bypassLocalAddresses)
+                val (targetHost, targetPort) = resolveTargetEndpoint(config)
                 updateStatus(
                     ProxyStatus.BridgeReady(
                         localPort = port,
-                        targetHost = config.host.trim(),
-                        targetPort = config.port
+                        targetHost = targetHost,
+                        targetPort = targetPort,
+                        modeLabel = config.tunnelMode.displayName
                     )
                 )
             }
@@ -447,36 +475,62 @@ class Socks5ProxyBridge {
         }
     }
 
+    private fun resolveTargetEndpoint(config: BrowserProxyConfig): Pair<String, Int> {
+        return if (config.tunnelMode == TunnelMode.V2RAY) {
+            "127.0.0.1" to config.v2rayCorePort.coerceIn(1, 65535)
+        } else {
+            config.host.trim() to config.port
+        }
+    }
+
     suspend fun testConnection(config: BrowserProxyConfig): ProxyStatus = withContext(Dispatchers.IO) {
-        val host = config.host.trim()
-        if (host.isBlank() || config.port !in 1..65535) {
-            return@withContext ProxyStatus.Error("Invalid SOCKS5 host or port")
+        val (host, port) = resolveTargetEndpoint(config)
+        if (host.isBlank() || port !in 1..65535) {
+            return@withContext ProxyStatus.Error("Invalid ${config.tunnelMode.displayName} host or port")
         }
         val start = System.currentTimeMillis()
         var socket: Socket? = null
         return@withContext try {
-            socket = Socket()
-            socket.connect(InetSocketAddress(host, config.port), CONNECT_TIMEOUT_MS)
-            socket.soTimeout = CONNECT_TIMEOUT_MS
-            performSocks5GreetingAndAuth(
-                socket.getInputStream(),
-                socket.getOutputStream(),
-                config.username,
-                config.password
-            )
+            socket = when (config.tunnelMode) {
+                TunnelMode.HTTPS -> {
+                    val plain = Socket()
+                    plain.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                    val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                    val ssl = sslFactory.createSocket(plain, host, port, true) as SSLSocket
+                    ssl.soTimeout = CONNECT_TIMEOUT_MS
+                    ssl.startHandshake()
+                    ssl
+                }
+                else -> {
+                    Socket().apply {
+                        connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                        soTimeout = CONNECT_TIMEOUT_MS
+                    }
+                }
+            }
+            val usesSocks5Handshake = config.tunnelMode == TunnelMode.SOCKS5 ||
+                (config.tunnelMode == TunnelMode.V2RAY && !config.v2rayUseHttpCore)
+            if (usesSocks5Handshake) {
+                performSocks5GreetingAndAuth(
+                    socket.getInputStream(),
+                    socket.getOutputStream(),
+                    if (config.tunnelMode == TunnelMode.V2RAY) "" else config.username,
+                    if (config.tunnelMode == TunnelMode.V2RAY) "" else config.password
+                )
+            }
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-            val connected = ProxyStatus.Connected(host, config.port, latency)
-            if (config == currentConfig && config.tunnelMode == TunnelMode.SOCKS5) {
+            val connected = ProxyStatus.Connected(host, port, latency, config.tunnelMode.displayName)
+            if (config == currentConfig && config.tunnelMode != TunnelMode.DIRECT && config.tunnelMode != TunnelMode.SSH_PROXY) {
                 updateStatus(connected)
             }
             connected
         } catch (e: Exception) {
             val unreachable = ProxyStatus.Unreachable(
                 targetHost = host,
-                targetPort = config.port,
+                targetPort = port,
                 reason = e.message ?: "Connection failed"
             )
-            if (config == currentConfig && config.tunnelMode == TunnelMode.SOCKS5) {
+            if (config == currentConfig && config.tunnelMode != TunnelMode.DIRECT && config.tunnelMode != TunnelMode.SSH_PROXY) {
                 updateStatus(unreachable)
             }
             unreachable
@@ -553,52 +607,94 @@ class Socks5ProxyBridge {
 
             val upstreamIn: InputStream
             val upstreamOut: OutputStream
+            var upstreamHandledConnect = false
 
-            if (cfg.tunnelMode == TunnelMode.SSH_PROXY) {
-                try {
-                    val sshCfg = currentSshConfig
-                    sshChannel = sshManager.openDirectTcpIp(destHost, destPort, sshCfg)
-                    if (_status.value !is ProxyStatus.SshConnected) {
-                        val socksPort = localSocksServer?.localPort ?: 0
-                        updateStatus(
-                            ProxyStatus.SshConnected(
-                                host = sshCfg.host.trim(),
-                                port = sshCfg.port,
-                                jumpHost = sshCfg.jumpHost.takeIf { sshCfg.jumpEnabled && it.isNotBlank() },
-                                localSocksPort = socksPort
+            when (cfg.tunnelMode) {
+                TunnelMode.SSH_PROXY -> {
+                    try {
+                        val sshCfg = currentSshConfig
+                        sshChannel = sshManager.openDirectTcpIp(destHost, destPort, sshCfg)
+                        if (_status.value !is ProxyStatus.SshConnected) {
+                            val socksPort = localSocksServer?.localPort ?: 0
+                            updateStatus(
+                                ProxyStatus.SshConnected(
+                                    host = sshCfg.host.trim(),
+                                    port = sshCfg.port,
+                                    jumpHost = sshCfg.jumpHost.takeIf { sshCfg.jumpEnabled && it.isNotBlank() },
+                                    localSocksPort = socksPort
+                                )
                             )
-                        )
+                        }
+                        upstreamIn = sshChannel.inputStream
+                        upstreamOut = sshChannel.outputStream
+                    } catch (e: Exception) {
+                        throw UpstreamTunnelException(e.message ?: "SSH tunnel unavailable", e)
                     }
-                    upstreamIn = sshChannel.inputStream
-                    upstreamOut = sshChannel.outputStream
-                } catch (e: Exception) {
-                    throw UpstreamTunnelException(e.message ?: "SSH tunnel unavailable", e)
                 }
-            } else {
-                upstreamSocket = openSocks5TunnelWithRetry(cfg, destHost, destPort)
-                upstreamIn = upstreamSocket.getInputStream()
-                upstreamOut = upstreamSocket.getOutputStream()
+                TunnelMode.HTTP,
+                TunnelMode.HTTPS,
+                TunnelMode.FTP -> {
+                    upstreamSocket = openHttpOrTlsUpstreamProxy(
+                        cfg = cfg,
+                        useTls = cfg.tunnelMode == TunnelMode.HTTPS,
+                        method = method,
+                        target = target,
+                        destHost = destHost,
+                        destPort = destPort,
+                        originalHeaderLines = lines
+                    )
+                    upstreamHandledConnect = true
+                    upstreamIn = upstreamSocket.getInputStream()
+                    upstreamOut = upstreamSocket.getOutputStream()
+                }
+                TunnelMode.V2RAY -> {
+                    val v2rayEffective = cfg.copy(
+                        host = "127.0.0.1",
+                        port = cfg.v2rayCorePort.coerceIn(1, 65535),
+                        username = "",
+                        password = ""
+                    )
+                    if (cfg.v2rayUseHttpCore) {
+                        upstreamSocket = openHttpOrTlsUpstreamProxy(
+                            cfg = v2rayEffective,
+                            useTls = false,
+                            method = method,
+                            target = target,
+                            destHost = destHost,
+                            destPort = destPort,
+                            originalHeaderLines = lines
+                        )
+                        upstreamHandledConnect = true
+                    } else {
+                        upstreamSocket = openSocks5TunnelWithRetry(v2rayEffective, destHost, destPort)
+                    }
+                    upstreamIn = upstreamSocket.getInputStream()
+                    upstreamOut = upstreamSocket.getOutputStream()
+                }
+                TunnelMode.SOCKS5,
+                TunnelMode.DIRECT -> {
+                    upstreamSocket = openSocks5TunnelWithRetry(cfg, destHost, destPort)
+                    upstreamIn = upstreamSocket.getInputStream()
+                    upstreamOut = upstreamSocket.getOutputStream()
+                }
             }
 
-            if (method == "CONNECT") {
-                clientOut.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1))
-                clientOut.flush()
-            } else if (rewrittenHttpRequest != null) {
-                upstreamOut.write(rewrittenHttpRequest)
-                upstreamOut.flush()
+            if (!upstreamHandledConnect) {
+                if (method == "CONNECT") {
+                    clientOut.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1))
+                    clientOut.flush()
+                } else if (rewrittenHttpRequest != null) {
+                    upstreamOut.write(rewrittenHttpRequest)
+                    upstreamOut.flush()
+                }
             }
 
             relayBidirectional(clientIn, clientOut, upstreamIn, upstreamOut)
         } catch (e: UpstreamTunnelException) {
-            val targetHost = if (currentConfig.tunnelMode == TunnelMode.SSH_PROXY) {
-                currentSshConfig.host
+            val (targetHost, targetPort) = if (currentConfig.tunnelMode == TunnelMode.SSH_PROXY) {
+                currentSshConfig.host to currentSshConfig.port
             } else {
-                currentConfig.host
-            }
-            val targetPort = if (currentConfig.tunnelMode == TunnelMode.SSH_PROXY) {
-                currentSshConfig.port
-            } else {
-                currentConfig.port
+                resolveTargetEndpoint(currentConfig)
             }
             updateStatus(
                 ProxyStatus.Unreachable(
@@ -615,6 +711,74 @@ class Socks5ProxyBridge {
             runCatching { sshChannel?.disconnect() }
             runCatching { upstreamSocket?.close() }
             runCatching { client.close() }
+        }
+    }
+
+    private fun openHttpOrTlsUpstreamProxy(
+        cfg: BrowserProxyConfig,
+        useTls: Boolean,
+        method: String,
+        target: String,
+        destHost: String,
+        destPort: Int,
+        originalHeaderLines: List<String>
+    ): Socket {
+        val proxyHost = cfg.host.trim()
+        val proxyPort = cfg.port.coerceIn(1, 65535)
+        val start = System.currentTimeMillis()
+        var socket: Socket? = null
+        try {
+            socket = if (useTls) {
+                val plain = Socket()
+                plain.connect(InetSocketAddress(proxyHost, proxyPort), CONNECT_TIMEOUT_MS)
+                val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                val ssl = sslFactory.createSocket(plain, proxyHost, proxyPort, true) as SSLSocket
+                ssl.soTimeout = 30_000
+                ssl.startHandshake()
+                ssl
+            } else {
+                Socket().apply {
+                    connect(InetSocketAddress(proxyHost, proxyPort), CONNECT_TIMEOUT_MS)
+                    soTimeout = 30_000
+                }
+            }
+
+            val out = socket.getOutputStream()
+            val authHeader = if (cfg.username.isNotEmpty() || cfg.password.isNotEmpty()) {
+                val token = Base64.encodeToString(
+                    "${cfg.username}:${cfg.password}".toByteArray(StandardCharsets.UTF_8),
+                    Base64.NO_WRAP
+                )
+                "Proxy-Authorization: Basic $token\r\n"
+            } else {
+                ""
+            }
+
+            if (method == "CONNECT") {
+                val req = "CONNECT $destHost:$destPort HTTP/1.1\r\nHost: $destHost:$destPort\r\n$authHeader\r\n"
+                out.write(req.toByteArray(StandardCharsets.ISO_8859_1))
+                out.flush()
+                // Upstream proxy responds with 200 Connection Established which will be relayed back directly to WebView
+            } else {
+                val rebuilt = StringBuilder()
+                rebuilt.append(originalHeaderLines[0]).append("\r\n")
+                for (line in originalHeaderLines.drop(1)) {
+                    if (line.isBlank()) continue
+                    if (authHeader.isNotEmpty() && line.startsWith("Proxy-Authorization:", ignoreCase = true)) continue
+                    rebuilt.append(line).append("\r\n")
+                }
+                if (authHeader.isNotEmpty()) rebuilt.append(authHeader)
+                rebuilt.append("\r\n")
+                out.write(rebuilt.toString().toByteArray(StandardCharsets.ISO_8859_1))
+                out.flush()
+            }
+
+            val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            updateStatus(ProxyStatus.Connected(proxyHost, proxyPort, latency, cfg.tunnelMode.displayName))
+            return socket
+        } catch (e: Exception) {
+            runCatching { socket?.close() }
+            throw UpstreamTunnelException(e.message ?: "Cannot reach $proxyHost:$proxyPort", e)
         }
     }
 
