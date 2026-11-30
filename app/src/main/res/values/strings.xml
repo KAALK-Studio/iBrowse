@@ -1,0 +1,123 @@
+<resources>
+    <string name="app_name">iBrowse</string>
+    <string name="app_tagline">Minimal, fast WebKit browser</string>
+
+    <!-- Navigation & Omnibox -->
+    <string name="search_or_url_hint">Search with DuckDuckGo or enter URL</string>
+    <string name="new_tab">New Tab</string>
+    <string name="tabs_count_cd">Open tabs</string>
+    <string name="shield_button_cd">Privacy, network &amp; data</string>
+    <string name="menu_button_cd">Browser menu</string>
+    <string name="back_cd">Back</string>
+    <string name="forward_cd">Forward</string>
+    <string name="reload_cd">Reload</string>
+    <string name="stop_cd">Stop</string>
+    <string name="close_tab_cd">Close tab</string>
+    <string name="paste_and_go">Paste &amp; Go</string>
+    <string name="clear_input_cd">Clear</string>
+    <string name="go_action">Go</string>
+
+    <!-- Dashboard Tabs -->
+    <string name="dashboard_title">Control Center</string>
+    <string name="tab_network">Proxy &amp; SSH</string>
+    <string name="tab_privacy">Shield &amp; RAM</string>
+    <string name="tab_history">History</string>
+    <string name="tab_bookmarks">Bookmarks</string>
+    <string name="tab_passwords">Passwords</string>
+
+    <!-- Privacy & Shield -->
+    <string name="ad_blocker_title">Ad &amp; Tracker Blocker</string>
+    <string name="ad_blocker_desc">Block ads and tracking scripts at network &amp; DOM level</string>
+    <string name="cookie_blocker_title">Block 3rd-Party Cookies &amp; Popups</string>
+    <string name="cookie_blocker_desc">Deny cross-site cookies and hide intrusive cookie banners</string>
+    <string name="strict_cookie_title">Strict Cookie Mode (Block All)</string>
+    <string name="strict_cookie_desc">Disable all cookies and clear site storage on exit</string>
+    <string name="https_only_title">HTTPS Upgrade &amp; Clean URLs</string>
+    <string name="https_only_desc">Upgrade HTTP to HTTPS and strip utm/fbclid parameters</string>
+    <string name="fingerprint_shield_title">Anti-Fingerprinting</string>
+    <string name="fingerprint_shield_desc">Send DNT/GPC headers and limit hardware exposure</string>
+    <string name="save_history_title">Save Browsing History</string>
+    <string name="save_history_desc">Keep a local searchable list of visited pages (off for zero-trace)</string>
+
+    <!-- Network: SOCKS5 & SSH ProxyJump -->
+    <string name="tunnel_mode_title">Tunnel Mode</string>
+    <string name="mode_direct">Direct</string>
+    <string name="mode_socks5">SOCKS5</string>
+    <string name="mode_ssh">SSH + SOCKS5</string>
+    <string name="socks5_section_title">SOCKS5 Proxy Tunnel</string>
+    <string name="socks5_enable_desc">Route WebKit traffic and DNS remotely through SOCKS5</string>
+    <string name="socks5_host_label">Host / IP</string>
+    <string name="socks5_port_label">Port</string>
+    <string name="socks5_user_label">Username (optional)</string>
+    <string name="socks5_pass_label">Password (optional)</string>
+    <string name="socks5_apply_btn">Apply</string>
+    <string name="socks5_test_btn">Test</string>
+    <string name="socks5_status_active">SOCKS5 Connected</string>
+    <string name="socks5_status_ready">SOCKS5 Ready</string>
+    <string name="socks5_status_unreachable">Proxy Unreachable</string>
+    <string name="socks5_status_direct">Direct Connection</string>
+    <string name="socks5_fallback_hint">Tunnel at %1$s:%2$d dropped. Auto-reconnecting in background…</string>
+    <string name="socks5_reconnect_btn">Reconnect</string>
+    <string name="socks5_switch_direct">Go Direct</string>
+    <string name="socks5_open_settings">Settings</string>
+
+    <!-- SSH & ProxyJump -->
+    <string name="ssh_section_title">Built-in SSH &amp; SOCKS5 Tunnel</string>
+    <string name="ssh_section_desc">Creates a local SOCKS5 proxy backed by SSH DirectTCPIP with remote DNS</string>
+    <string name="ssh_host_label">SSH Host</string>
+    <string name="ssh_port_label">SSH Port</string>
+    <string name="ssh_user_label">SSH Username</string>
+    <string name="ssh_pass_label">SSH Password</string>
+    <string name="ssh_key_label">Private Key (PEM, optional)</string>
+    <string name="ssh_jump_enable">Enable ProxyJump (-J)</string>
+    <string name="ssh_jump_host_label">Jump Host</string>
+    <string name="ssh_jump_port_label">Jump Port</string>
+    <string name="ssh_jump_user_label">Jump User</string>
+    <string name="ssh_jump_pass_label">Jump Password</string>
+    <string name="ssh_connect_btn">Connect SSH</string>
+    <string name="ssh_disconnect_btn">Disconnect</string>
+
+    <!-- Resource Optimization -->
+    <string name="resource_section_title">Hardware &amp; Memory</string>
+    <string name="hibernation_title">Auto Tab Hibernation</string>
+    <string name="hibernation_desc">Release background WebView RAM, CPU, and GPU on tab switch</string>
+    <string name="lite_mode_title">Eco GPU Mode</string>
+    <string name="lite_mode_desc">Disable heavy CSS animations and transitions</string>
+    <string name="ram_trim_btn">Trim RAM</string>
+    <string name="panic_wipe_btn">Wipe All Data</string>
+
+    <!-- Browser Menu & Tools -->
+    <string name="desktop_mode">Desktop Site</string>
+    <string name="force_dark_web">Force Dark Pages</string>
+    <string name="find_in_page">Find in Page</string>
+    <string name="find_hint">Find text…</string>
+    <string name="add_bookmark">Add Bookmark</string>
+    <string name="remove_bookmark">Remove Bookmark</string>
+    <string name="share_url">Share</string>
+    <string name="bookmarks_title">Bookmarks</string>
+    <string name="history_title">History</string>
+    <string name="clear_history">Clear History</string>
+    <string name="passwords_title">Password Manager</string>
+    <string name="add_password">Add Credential</string>
+    <string name="autofill_password">Autofill Login</string>
+    <string name="search_engine_title">Search Engine</string>
+    <string name="blocked_ads_label">Ads</string>
+    <string name="blocked_trackers_label">Trackers</string>
+    <string name="blocked_params_label">Clean URLs</string>
+    <string name="hibernated_tabs_label">Hibernated</string>
+
+    <!-- Chrome-style Link Long-Press Context Menu -->
+    <string name="ctx_open_new_tab">Open in new tab</string>
+    <string name="ctx_open_background_tab">Open in new tab in group (background)</string>
+    <string name="ctx_copy_link">Copy link address</string>
+    <string name="ctx_copy_image_link">Copy image address</string>
+    <string name="ctx_open_image_new_tab">Open image in new tab</string>
+    <string name="ctx_download_link">Download link</string>
+    <string name="ctx_download_image">Download image</string>
+    <string name="ctx_share_link">Share link</string>
+
+    <!-- Dialogs -->
+    <string name="ok">OK</string>
+    <string name="cancel">Cancel</string>
+    <string name="save">Save</string>
+</resources>

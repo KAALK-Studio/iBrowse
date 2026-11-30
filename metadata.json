@@ -1,0 +1,6 @@
+{
+  "name": "iBrowse",
+  "description": "Minimal, fast, zero-tracking WebKit browser with built-in ad & cookie blocking, tab hibernation, history, bookmarks, encrypted password vault, and SOCKS5 / SSH ProxyJump tunneling.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

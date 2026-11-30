@@ -1,0 +1,286 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.BookmarkItem
+import com.example.model.BrowserSettings
+import com.example.model.HistoryEntry
+import com.example.model.ProxyConfig
+import com.example.model.SavedCredential
+import com.example.model.SearchEngine
+import com.example.model.SshConfig
+import com.example.model.TunnelMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val Context.dataStore by preferencesDataStore(name = "ibrowse_settings")
+
+class SettingsRepository(private val context: Context) {
+
+    private object Keys {
+        val AD_BLOCK = booleanPreferencesKey("ad_block_enabled")
+        val BLOCK_THIRD_PARTY_COOKIES = booleanPreferencesKey("block_third_party_cookies")
+        val BLOCK_COOKIE_BANNERS = booleanPreferencesKey("block_cookie_banners")
+        val STRICT_NO_COOKIES = booleanPreferencesKey("strict_no_cookies")
+        val HTTPS_UPGRADE = booleanPreferencesKey("https_upgrade")
+        val STRIP_TRACKING_PARAMS = booleanPreferencesKey("strip_tracking_params")
+        val ANTI_FINGERPRINT = booleanPreferencesKey("anti_fingerprint")
+        val SAVE_HISTORY = booleanPreferencesKey("save_history")
+        val AUTO_HIBERNATE = booleanPreferencesKey("auto_hibernate")
+        val ECO_GPU = booleanPreferencesKey("eco_gpu")
+        val FORCE_DARK_WEB = booleanPreferencesKey("force_dark_web")
+        val SEARCH_ENGINE = stringPreferencesKey("search_engine")
+
+        val TUNNEL_MODE = stringPreferencesKey("tunnel_mode")
+        val PROXY_HOST = stringPreferencesKey("socks5_host")
+        val PROXY_PORT = intPreferencesKey("socks5_port")
+        val PROXY_USER = stringPreferencesKey("socks5_user")
+        val PROXY_PASS = stringPreferencesKey("socks5_pass")
+        val PROXY_BYPASS_LOCAL = booleanPreferencesKey("socks5_bypass_local")
+
+        val SSH_HOST = stringPreferencesKey("ssh_host")
+        val SSH_PORT = intPreferencesKey("ssh_port")
+        val SSH_USER = stringPreferencesKey("ssh_user")
+        val SSH_PASS_ENC = stringPreferencesKey("ssh_pass_enc")
+        val SSH_KEY_ENC = stringPreferencesKey("ssh_key_enc")
+        val SSH_JUMP_ENABLED = booleanPreferencesKey("ssh_jump_enabled")
+        val SSH_JUMP_HOST = stringPreferencesKey("ssh_jump_host")
+        val SSH_JUMP_PORT = intPreferencesKey("ssh_jump_port")
+        val SSH_JUMP_USER = stringPreferencesKey("ssh_jump_user")
+        val SSH_JUMP_PASS_ENC = stringPreferencesKey("ssh_jump_pass_enc")
+        val SSH_JUMP_KEY_ENC = stringPreferencesKey("ssh_jump_key_enc")
+
+        val BOOKMARKS_JSON = stringPreferencesKey("bookmarks_json")
+        val HISTORY_JSON = stringPreferencesKey("history_json")
+        val VAULT_ENC = stringPreferencesKey("vault_enc")
+    }
+
+    val settingsFlow: Flow<BrowserSettings> = context.dataStore.data.map { prefs ->
+        decodeSettings(prefs)
+    }
+
+    val bookmarksFlow: Flow<List<BookmarkItem>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.BOOKMARKS_JSON]
+        if (raw.isNullOrBlank()) defaultBookmarks() else parseBookmarks(raw)
+    }
+
+    val historyFlow: Flow<List<HistoryEntry>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.HISTORY_JSON]
+        if (raw.isNullOrBlank()) emptyList() else parseHistory(raw)
+    }
+
+    val credentialsFlow: Flow<List<SavedCredential>> = context.dataStore.data.map { prefs ->
+        val enc = prefs[Keys.VAULT_ENC]
+        if (enc.isNullOrBlank()) emptyList() else parseCredentials(CredentialVaultCrypto.decrypt(enc))
+    }
+
+    suspend fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
+        context.dataStore.edit { prefs ->
+            val current = decodeSettings(prefs)
+            val updated = transform(current)
+
+            prefs[Keys.AD_BLOCK] = updated.adBlockEnabled
+            prefs[Keys.BLOCK_THIRD_PARTY_COOKIES] = updated.blockThirdPartyCookies
+            prefs[Keys.BLOCK_COOKIE_BANNERS] = updated.blockCookieBanners
+            prefs[Keys.STRICT_NO_COOKIES] = updated.strictNoCookies
+            prefs[Keys.HTTPS_UPGRADE] = updated.httpsUpgradeEnabled
+            prefs[Keys.STRIP_TRACKING_PARAMS] = updated.stripTrackingParams
+            prefs[Keys.ANTI_FINGERPRINT] = updated.antiFingerprintEnabled
+            prefs[Keys.SAVE_HISTORY] = updated.saveHistoryEnabled
+            prefs[Keys.AUTO_HIBERNATE] = updated.autoHibernateTabs
+            prefs[Keys.ECO_GPU] = updated.ecoGpuMode
+            prefs[Keys.FORCE_DARK_WEB] = updated.forceDarkWebContent
+            prefs[Keys.SEARCH_ENGINE] = updated.searchEngine.name
+
+            prefs[Keys.TUNNEL_MODE] = updated.proxyConfig.tunnelMode.name
+            prefs[Keys.PROXY_HOST] = updated.proxyConfig.host
+            prefs[Keys.PROXY_PORT] = updated.proxyConfig.port
+            prefs[Keys.PROXY_USER] = updated.proxyConfig.username
+            prefs[Keys.PROXY_PASS] = updated.proxyConfig.password
+            prefs[Keys.PROXY_BYPASS_LOCAL] = updated.proxyConfig.bypassLocalAddresses
+
+            prefs[Keys.SSH_HOST] = updated.sshConfig.host
+            prefs[Keys.SSH_PORT] = updated.sshConfig.port
+            prefs[Keys.SSH_USER] = updated.sshConfig.username
+            prefs[Keys.SSH_PASS_ENC] = CredentialVaultCrypto.encrypt(updated.sshConfig.password)
+            prefs[Keys.SSH_KEY_ENC] = CredentialVaultCrypto.encrypt(updated.sshConfig.privateKeyPem)
+            prefs[Keys.SSH_JUMP_ENABLED] = updated.sshConfig.jumpEnabled
+            prefs[Keys.SSH_JUMP_HOST] = updated.sshConfig.jumpHost
+            prefs[Keys.SSH_JUMP_PORT] = updated.sshConfig.jumpPort
+            prefs[Keys.SSH_JUMP_USER] = updated.sshConfig.jumpUsername
+            prefs[Keys.SSH_JUMP_PASS_ENC] = CredentialVaultCrypto.encrypt(updated.sshConfig.jumpPassword)
+            prefs[Keys.SSH_JUMP_KEY_ENC] = CredentialVaultCrypto.encrypt(updated.sshConfig.jumpPrivateKeyPem)
+        }
+    }
+
+    suspend fun saveBookmarks(items: List<BookmarkItem>) {
+        val arr = JSONArray()
+        items.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("title", item.title)
+                    put("url", item.url)
+                }
+            )
+        }
+        context.dataStore.edit { prefs -> prefs[Keys.BOOKMARKS_JSON] = arr.toString() }
+    }
+
+    suspend fun saveHistory(entries: List<HistoryEntry>) {
+        val arr = JSONArray()
+        entries.take(500).forEach { entry ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", entry.id)
+                    put("title", entry.title)
+                    put("url", entry.url)
+                    put("visitedAt", entry.visitedAt)
+                }
+            )
+        }
+        context.dataStore.edit { prefs -> prefs[Keys.HISTORY_JSON] = arr.toString() }
+    }
+
+    suspend fun clearHistory() {
+        context.dataStore.edit { prefs -> prefs.remove(Keys.HISTORY_JSON) }
+    }
+
+    suspend fun saveCredentials(items: List<SavedCredential>) {
+        val arr = JSONArray()
+        items.forEach { cred ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", cred.id)
+                    put("domain", cred.domain)
+                    put("username", cred.username)
+                    put("password", cred.password)
+                    put("updatedAt", cred.updatedAt)
+                }
+            )
+        }
+        val encrypted = CredentialVaultCrypto.encrypt(arr.toString())
+        context.dataStore.edit { prefs -> prefs[Keys.VAULT_ENC] = encrypted }
+    }
+
+    suspend fun clearCredentials() {
+        context.dataStore.edit { prefs -> prefs.remove(Keys.VAULT_ENC) }
+    }
+
+    private fun decodeSettings(prefs: Preferences): BrowserSettings {
+        val engineName = prefs[Keys.SEARCH_ENGINE] ?: SearchEngine.DUCKDUCKGO.name
+        val searchEngine = SearchEngine.entries.firstOrNull { it.name == engineName } ?: SearchEngine.DUCKDUCKGO
+
+        val modeName = prefs[Keys.TUNNEL_MODE] ?: TunnelMode.SOCKS5.name
+        val tunnelMode = TunnelMode.entries.firstOrNull { it.name == modeName } ?: TunnelMode.SOCKS5
+
+        return BrowserSettings(
+            adBlockEnabled = prefs[Keys.AD_BLOCK] ?: true,
+            blockThirdPartyCookies = prefs[Keys.BLOCK_THIRD_PARTY_COOKIES] ?: true,
+            blockCookieBanners = prefs[Keys.BLOCK_COOKIE_BANNERS] ?: true,
+            strictNoCookies = prefs[Keys.STRICT_NO_COOKIES] ?: false,
+            httpsUpgradeEnabled = prefs[Keys.HTTPS_UPGRADE] ?: true,
+            stripTrackingParams = prefs[Keys.STRIP_TRACKING_PARAMS] ?: true,
+            antiFingerprintEnabled = prefs[Keys.ANTI_FINGERPRINT] ?: true,
+            saveHistoryEnabled = prefs[Keys.SAVE_HISTORY] ?: true,
+            autoHibernateTabs = prefs[Keys.AUTO_HIBERNATE] ?: true,
+            ecoGpuMode = prefs[Keys.ECO_GPU] ?: false,
+            forceDarkWebContent = prefs[Keys.FORCE_DARK_WEB] ?: false,
+            searchEngine = searchEngine,
+            proxyConfig = ProxyConfig(
+                tunnelMode = tunnelMode,
+                host = prefs[Keys.PROXY_HOST] ?: "127.0.0.1",
+                port = prefs[Keys.PROXY_PORT] ?: 1080,
+                username = prefs[Keys.PROXY_USER] ?: "",
+                password = prefs[Keys.PROXY_PASS] ?: "",
+                bypassLocalAddresses = prefs[Keys.PROXY_BYPASS_LOCAL] ?: true
+            ),
+            sshConfig = SshConfig(
+                host = prefs[Keys.SSH_HOST] ?: "",
+                port = prefs[Keys.SSH_PORT] ?: 22,
+                username = prefs[Keys.SSH_USER] ?: "",
+                password = CredentialVaultCrypto.decrypt(prefs[Keys.SSH_PASS_ENC] ?: ""),
+                privateKeyPem = CredentialVaultCrypto.decrypt(prefs[Keys.SSH_KEY_ENC] ?: ""),
+                jumpEnabled = prefs[Keys.SSH_JUMP_ENABLED] ?: false,
+                jumpHost = prefs[Keys.SSH_JUMP_HOST] ?: "",
+                jumpPort = prefs[Keys.SSH_JUMP_PORT] ?: 22,
+                jumpUsername = prefs[Keys.SSH_JUMP_USER] ?: "",
+                jumpPassword = CredentialVaultCrypto.decrypt(prefs[Keys.SSH_JUMP_PASS_ENC] ?: ""),
+                jumpPrivateKeyPem = CredentialVaultCrypto.decrypt(prefs[Keys.SSH_JUMP_KEY_ENC] ?: "")
+            )
+        )
+    }
+
+    private fun parseBookmarks(raw: String): List<BookmarkItem> {
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    add(
+                        BookmarkItem(
+                            id = obj.optString("id"),
+                            title = obj.optString("title"),
+                            url = obj.optString("url")
+                        )
+                    )
+                }
+            }
+        }.getOrElse { defaultBookmarks() }
+    }
+
+    private fun parseHistory(raw: String): List<HistoryEntry> {
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    add(
+                        HistoryEntry(
+                            id = obj.optString("id"),
+                            title = obj.optString("title"),
+                            url = obj.optString("url"),
+                            visitedAt = obj.optLong("visitedAt")
+                        )
+                    )
+                }
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    private fun parseCredentials(raw: String): List<SavedCredential> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    add(
+                        SavedCredential(
+                            id = obj.optString("id"),
+                            domain = obj.optString("domain"),
+                            username = obj.optString("username"),
+                            password = obj.optString("password"),
+                            updatedAt = obj.optLong("updatedAt")
+                        )
+                    )
+                }
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    private fun defaultBookmarks(): List<BookmarkItem> = listOf(
+        BookmarkItem("ddg", "DuckDuckGo", "https://duckduckgo.com"),
+        BookmarkItem("wiki", "Wikipedia", "https://en.wikipedia.org"),
+        BookmarkItem("mdn", "MDN Web Docs", "https://developer.mozilla.org"),
+        BookmarkItem("eff", "EFF Cover Your Tracks", "https://coveryourtracks.eff.org"),
+        BookmarkItem("ip", "Check Proxy IP", "https://ifconfig.me")
+    )
+}
