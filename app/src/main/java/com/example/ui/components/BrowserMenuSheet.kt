@@ -90,6 +90,7 @@ fun BrowserMenuSheet(
     onAdjustTextZoom: (Int) -> Unit,
     onOpenReaderMode: () -> Unit,
     onOpenFindInPage: () -> Unit,
+    onPinToHome: () -> Unit = {},
     onInstallPwa: () -> Unit,
     onToggleDirectProxy: () -> Unit,
     onToggleAdBlock: (Boolean) -> Unit = {},
@@ -306,6 +307,13 @@ fun BrowserMenuSheet(
                             icon = Icons.Rounded.FindInPage,
                             label = stringResource(R.string.find_in_page),
                             onClick = onOpenFindInPage
+                        )
+                        SubtleSheetDivider()
+                        SheetRowAction(
+                            icon = Icons.Rounded.BookmarkAdd,
+                            label = stringResource(R.string.pin_to_home_action),
+                            testTag = "menu_pin_home",
+                            onClick = onPinToHome
                         )
                         SubtleSheetDivider()
                         SheetRowAction(

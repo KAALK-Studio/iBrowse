@@ -10,9 +10,14 @@ enum class SearchEngine(
     val badge: String
 ) {
     DUCKDUCKGO("DuckDuckGo", "https://duckduckgo.com/?q=%s", "DDG"),
-    STARTPAGE("Startpage", "https://www.startpage.com/sp/search?query=%s", "SP"),
+    GOOGLE("Google", "https://www.google.com/search?q=%s", "G"),
+    BING("Bing", "https://www.bing.com/search?q=%s", "BING"),
+    YAHOO("Yahoo", "https://search.yahoo.com/search?p=%s", "Y!"),
+    YANDEX("Yandex", "https://yandex.com/search/?text=%s", "YA"),
     BRAVE("Brave Search", "https://search.brave.com/search?q=%s", "BRV"),
-    GOOGLE("Google", "https://www.google.com/search?q=%s", "G")
+    STARTPAGE("Startpage", "https://www.startpage.com/sp/search?query=%s", "SP"),
+    ECOSIA("Ecosia", "https://www.ecosia.org/search?q=%s", "ECO"),
+    QWANT("Qwant", "https://www.qwant.com/?q=%s", "QW")
 }
 
 enum class TunnelMode(
@@ -52,6 +57,7 @@ data class ProxyConfig(
     val bypassLocalAddresses: Boolean = true,
     val v2rayCorePort: Int = 10808,
     val v2rayUseHttpCore: Boolean = false,
+    val v2rayUseExternalCore: Boolean = false,
     val v2rayShareUri: String = ""
 ) {
     val enabled: Boolean
@@ -129,6 +135,10 @@ data class BrowserSettings(
     val forceDarkWebContent: Boolean = false,
     val textZoomPercent: Int = 100,
     val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
+    val restoreTabsOnLaunch: Boolean = true,
+    val homeGreetingText: String = "Welcome back",
+    val homeWallpaperPath: String = "",
+    val homeWallpaperDim: Boolean = true,
     val proxyConfig: ProxyConfig = ProxyConfig(),
     val sshConfig: SshConfig = SshConfig()
 )
@@ -158,6 +168,52 @@ data class ClosedTabEntry(
     val url: String,
     val isDesktopMode: Boolean = false,
     val closedAt: Long = System.currentTimeMillis()
+)
+
+data class PersistedTabEntry(
+    val id: String,
+    val title: String,
+    val url: String,
+    val isDesktopMode: Boolean = false,
+    val isPwaStandalone: Boolean = false,
+    val lastActiveAt: Long = System.currentTimeMillis()
+)
+
+data class SavedTabSession(
+    val tabs: List<PersistedTabEntry> = emptyList(),
+    val activeTabId: String = ""
+)
+
+data class HomeFavoriteSite(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val url: String,
+    val colorIndex: Int = 0
+)
+
+enum class HomeWidgetType(
+    val defaultTitle: String,
+    val description: String,
+    val defaultSpanFullWidth: Boolean
+) {
+    GREETING("Greeting", "Personal welcome message & date", true),
+    CLOCK("Clock", "Analog & digital live timepiece", false),
+    WEATHER("Weather", "Live & offline-cached forecast", false),
+    MEMORY_RAM("RAM Monitor", "App & system memory gauge", false),
+    BATTERY_CPU("Battery & CPU", "Power level, temp & CPU load", false),
+    MARKET_CHART("Markets & Forex", "Live & offline stocks, crypto & FX charts", true),
+    PHOTO_FRAME("Photo Frame", "Random downloaded internet photo (offline cached)", true)
+}
+
+data class HomeWidgetItem(
+    val id: String = UUID.randomUUID().toString(),
+    val type: HomeWidgetType,
+    val title: String = type.defaultTitle,
+    val enabled: Boolean = true,
+    val installedOffline: Boolean = true,
+    val spanFullWidth: Boolean = type.defaultSpanFullWidth,
+    val order: Int = 0,
+    val configJson: String = "{}"
 )
 
 data class BookmarkItem(

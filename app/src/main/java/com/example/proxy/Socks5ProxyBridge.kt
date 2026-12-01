@@ -64,6 +64,7 @@ class Socks5ProxyBridge {
     private var socksAcceptJob: Job? = null
 
     private var autoHealJob: Job? = null
+    private var keepAliveJob: Job? = null
 
     @Volatile
     private var currentConfig: BrowserProxyConfig = BrowserProxyConfig()
@@ -100,6 +101,7 @@ class Socks5ProxyBridge {
             scheduleAutoHealIfNeeded()
         } else if (newStatus is ProxyStatus.Direct) {
             cancelAutoHeal()
+            cancelKeepAlive()
         }
     }
 
@@ -108,11 +110,70 @@ class Socks5ProxyBridge {
         autoHealJob = null
     }
 
+    private fun cancelKeepAlive() {
+        keepAliveJob?.cancel()
+        keepAliveJob = null
+    }
+
+    private fun startKeepAliveMonitorIfNeeded() {
+        val mode = currentConfig.tunnelMode
+        if (mode != TunnelMode.V2RAY && mode != TunnelMode.SSH_PROXY) {
+            cancelKeepAlive()
+            return
+        }
+        if (keepAliveJob?.isActive == true) return
+        keepAliveJob = scope.launch {
+            while (isActive) {
+                delay(25_000L)
+                val cfg = currentConfig
+                when (cfg.tunnelMode) {
+                    TunnelMode.V2RAY -> {
+                        if (!cfg.v2rayUseExternalCore) {
+                            val parsed = V2RayUriParser.parse(cfg.v2rayShareUri)
+                            if (parsed != null) {
+                                testConnection(cfg)
+                            }
+                        }
+                    }
+                    TunnelMode.SSH_PROXY -> {
+                        val sshCfg = currentSshConfig
+                        if (sshCfg.host.isNotBlank() && sshCfg.username.isNotBlank()) {
+                            val res = sshManager.verifyAliveOrReconnect(sshCfg)
+                            val socksPort = localSocksServer?.localPort ?: ensureLocalSocksServerRunning()
+                            if (res.isSuccess && socksPort > 0) {
+                                updateStatus(
+                                    ProxyStatus.SshConnected(
+                                        host = sshCfg.host.trim(),
+                                        port = sshCfg.port,
+                                        jumpHost = sshCfg.jumpHost.takeIf { sshCfg.jumpEnabled && it.isNotBlank() },
+                                        localSocksPort = socksPort
+                                    )
+                                )
+                            } else {
+                                updateStatus(
+                                    ProxyStatus.Unreachable(
+                                        targetHost = sshCfg.host.trim(),
+                                        targetPort = sshCfg.port,
+                                        reason = res.exceptionOrNull()?.message ?: "SSH keep-alive failed"
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    else -> break
+                }
+            }
+        }
+    }
+
     private fun scheduleAutoHealIfNeeded() {
         if (autoHealJob?.isActive == true) return
         if (currentConfig.tunnelMode == TunnelMode.DIRECT) return
         autoHealJob = scope.launch {
-            for (waitMs in AUTO_HEAL_BACKOFF_MS) {
+            var attempt = 0
+            while (isActive) {
+                val waitMs = AUTO_HEAL_BACKOFF_MS.getOrElse(attempt) { 15_000L }
+                attempt++
                 delay(waitMs)
                 if (!isActive) break
                 val mode = currentConfig.tunnelMode
@@ -151,6 +212,9 @@ class Socks5ProxyBridge {
                     TunnelMode.DIRECT -> false
                 }
                 if (recovered) break
+                if (mode != TunnelMode.V2RAY && mode != TunnelMode.SSH_PROXY && attempt >= AUTO_HEAL_BACKOFF_MS.size) {
+                    break
+                }
             }
         }
     }
@@ -262,6 +326,7 @@ class Socks5ProxyBridge {
         when (config.tunnelMode) {
             TunnelMode.DIRECT -> {
                 cancelAutoHeal()
+                cancelKeepAlive()
                 stopAllServers()
                 sshManager.disconnect()
                 clearWebViewProxy()
@@ -290,6 +355,11 @@ class Socks5ProxyBridge {
                         modeLabel = config.tunnelMode.displayName
                     )
                 )
+                if (config.tunnelMode == TunnelMode.V2RAY) {
+                    startKeepAliveMonitorIfNeeded()
+                } else {
+                    cancelKeepAlive()
+                }
             }
             TunnelMode.SSH_PROXY -> {
                 cancelAutoHeal()
@@ -370,6 +440,7 @@ class Socks5ProxyBridge {
     @Synchronized
     fun shutdown() {
         cancelAutoHeal()
+        cancelKeepAlive()
         stopAllServers()
         sshManager.disconnect()
         clearWebViewProxy()
@@ -477,13 +548,46 @@ class Socks5ProxyBridge {
 
     private fun resolveTargetEndpoint(config: BrowserProxyConfig): Pair<String, Int> {
         return if (config.tunnelMode == TunnelMode.V2RAY) {
-            "127.0.0.1" to config.v2rayCorePort.coerceIn(1, 65535)
+            if (config.v2rayUseExternalCore) {
+                "127.0.0.1" to config.v2rayCorePort.coerceIn(1, 65535)
+            } else {
+                val parsed = V2RayUriParser.parse(config.v2rayShareUri)
+                (parsed?.host ?: "V2Ray Server") to (parsed?.port ?: 443)
+            }
         } else {
             config.host.trim() to config.port
         }
     }
 
     suspend fun testConnection(config: BrowserProxyConfig): ProxyStatus = withContext(Dispatchers.IO) {
+        if (config.tunnelMode == TunnelMode.V2RAY && !config.v2rayUseExternalCore) {
+            val parsed = V2RayUriParser.parse(config.v2rayShareUri)
+                ?: return@withContext ProxyStatus.Error("Paste a valid vless://, vmess://, trojan://, or ss:// link")
+            return@withContext try {
+                val latency = V2RayClientEngine.probeEndpoint(parsed)
+                val connected = ProxyStatus.Connected(
+                    targetHost = parsed.host,
+                    targetPort = parsed.port,
+                    latencyMs = latency,
+                    modeLabel = "V2Ray (${parsed.scheme})"
+                )
+                if (config == currentConfig) {
+                    updateStatus(connected)
+                }
+                connected
+            } catch (e: Exception) {
+                val unreachable = ProxyStatus.Unreachable(
+                    targetHost = parsed.host,
+                    targetPort = parsed.port,
+                    reason = e.message ?: "V2Ray connection failed"
+                )
+                if (config == currentConfig) {
+                    updateStatus(unreachable)
+                }
+                unreachable
+            }
+        }
+
         val (host, port) = resolveTargetEndpoint(config)
         if (host.isBlank() || port !in 1..65535) {
             return@withContext ProxyStatus.Error("Invalid ${config.tunnelMode.displayName} host or port")
@@ -509,7 +613,7 @@ class Socks5ProxyBridge {
                 }
             }
             val usesSocks5Handshake = config.tunnelMode == TunnelMode.SOCKS5 ||
-                (config.tunnelMode == TunnelMode.V2RAY && !config.v2rayUseHttpCore)
+                (config.tunnelMode == TunnelMode.V2RAY && config.v2rayUseExternalCore && !config.v2rayUseHttpCore)
             if (usesSocks5Handshake) {
                 performSocks5GreetingAndAuth(
                     socket.getInputStream(),
@@ -542,6 +646,7 @@ class Socks5ProxyBridge {
     private suspend fun handleHttpProxyClient(client: Socket) {
         var upstreamSocket: Socket? = null
         var sshChannel: ChannelDirectTCPIP? = null
+        var v2rayStream: TunnelStream? = null
         try {
             client.soTimeout = 30_000
             val clientIn = BufferedInputStream(client.getInputStream(), BUFFER_SIZE)
@@ -648,28 +753,57 @@ class Socks5ProxyBridge {
                     upstreamOut = upstreamSocket.getOutputStream()
                 }
                 TunnelMode.V2RAY -> {
-                    val v2rayEffective = cfg.copy(
-                        host = "127.0.0.1",
-                        port = cfg.v2rayCorePort.coerceIn(1, 65535),
-                        username = "",
-                        password = ""
-                    )
-                    if (cfg.v2rayUseHttpCore) {
-                        upstreamSocket = openHttpOrTlsUpstreamProxy(
-                            cfg = v2rayEffective,
-                            useTls = false,
-                            method = method,
-                            target = target,
-                            destHost = destHost,
-                            destPort = destPort,
-                            originalHeaderLines = lines
+                    if (cfg.v2rayUseExternalCore) {
+                        val v2rayEffective = cfg.copy(
+                            host = "127.0.0.1",
+                            port = cfg.v2rayCorePort.coerceIn(1, 65535),
+                            username = "",
+                            password = ""
                         )
-                        upstreamHandledConnect = true
+                        if (cfg.v2rayUseHttpCore) {
+                            upstreamSocket = openHttpOrTlsUpstreamProxy(
+                                cfg = v2rayEffective,
+                                useTls = false,
+                                method = method,
+                                target = target,
+                                destHost = destHost,
+                                destPort = destPort,
+                                originalHeaderLines = lines
+                            )
+                            upstreamHandledConnect = true
+                        } else {
+                            upstreamSocket = openSocks5TunnelWithRetry(v2rayEffective, destHost, destPort)
+                        }
+                        upstreamIn = upstreamSocket.getInputStream()
+                        upstreamOut = upstreamSocket.getOutputStream()
                     } else {
-                        upstreamSocket = openSocks5TunnelWithRetry(v2rayEffective, destHost, destPort)
+                        val parsed = V2RayUriParser.parse(cfg.v2rayShareUri)
+                            ?: throw UpstreamTunnelException("Invalid V2Ray server link", IllegalArgumentException("Empty URI"))
+                        val start = System.currentTimeMillis()
+                        v2rayStream = try {
+                            V2RayClientEngine.openTunnel(parsed, destHost, destPort)
+                        } catch (_: Exception) {
+                            delay(250)
+                            try {
+                                V2RayClientEngine.openTunnel(parsed, destHost, destPort)
+                            } catch (e: Exception) {
+                                throw UpstreamTunnelException(e.message ?: "V2Ray direct connect failed", e)
+                            }
+                        }
+                        val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                        if (_status.value !is ProxyStatus.Connected) {
+                            updateStatus(
+                                ProxyStatus.Connected(
+                                    targetHost = parsed.host,
+                                    targetPort = parsed.port,
+                                    latencyMs = latency,
+                                    modeLabel = "V2Ray (${parsed.scheme})"
+                                )
+                            )
+                        }
+                        upstreamIn = v2rayStream.inputStream
+                        upstreamOut = v2rayStream.outputStream
                     }
-                    upstreamIn = upstreamSocket.getInputStream()
-                    upstreamOut = upstreamSocket.getOutputStream()
                 }
                 TunnelMode.SOCKS5,
                 TunnelMode.DIRECT -> {
@@ -709,6 +843,7 @@ class Socks5ProxyBridge {
         } catch (_: Exception) {
         } finally {
             runCatching { sshChannel?.disconnect() }
+            runCatching { v2rayStream?.close() }
             runCatching { upstreamSocket?.close() }
             runCatching { client.close() }
         }

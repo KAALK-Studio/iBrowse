@@ -1,18 +1,27 @@
 package com.example
 
 import android.content.Context
+import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.CredentialVaultCrypto
+import com.example.data.SettingsRepository
 import com.example.download.BrowserDownloadManager
 import com.example.model.BrowserExtension
 import com.example.model.BrowserSettings
+import com.example.model.HomeWidgetType
+import com.example.model.PersistedTabEntry
+import com.example.model.SavedTabSession
+import com.example.model.SearchEngine
 import com.example.model.TunnelMode
 import com.example.privacy.AdBlockerEngine
 import com.example.privacy.BlockCategory
 import com.example.privacy.ExtensionEngine
 import com.example.proxy.Socks5ProxyBridge
+import com.example.proxy.V2RayClientEngine
 import com.example.proxy.V2RayUriParser
 import com.example.viewmodel.BrowserViewModel
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -297,5 +306,115 @@ class ExampleRobolectricTest {
 
         vm.toggleAdBlockQuick(true)
         assertTrue(vm.uiState.value.settings.adBlockEnabled)
+    }
+
+    @Test
+    fun `all search engines resolve search queries properly`() {
+        val expectedPrefixes = mapOf(
+            SearchEngine.GOOGLE to "https://www.google.com/search?q=",
+            SearchEngine.BING to "https://www.bing.com/search?q=",
+            SearchEngine.YAHOO to "https://search.yahoo.com/search?p=",
+            SearchEngine.YANDEX to "https://yandex.com/search/?text=",
+            SearchEngine.DUCKDUCKGO to "https://duckduckgo.com/?q=",
+            SearchEngine.BRAVE to "https://search.brave.com/search?q=",
+            SearchEngine.STARTPAGE to "https://www.startpage.com/sp/search?query=",
+            SearchEngine.ECOSIA to "https://www.ecosia.org/search?q=",
+            SearchEngine.QWANT to "https://www.qwant.com/?q="
+        )
+        expectedPrefixes.forEach { (engine, prefix) ->
+            val resolved = BrowserViewModel.resolveUserInputToUrl(
+                "open source",
+                BrowserSettings(searchEngine = engine)
+            )
+            assertTrue("Expected $prefix for ${engine.name}, got $resolved", resolved.startsWith(prefix))
+        }
+    }
+
+    @Test
+    fun `v2ray parser supports vmess ss trojan vless and builds valid headers`() {
+        val vmessJson = JSONObject().apply {
+            put("add", "cdn.example.com")
+            put("port", 443)
+            put("id", "22222222-2222-2222-2222-222222222222")
+            put("net", "ws")
+            put("tls", "tls")
+            put("host", "ws.example.com")
+            put("path", "/ray")
+            put("ps", "CDN-WS")
+        }.toString()
+        val vmessUri = "vmess://" + Base64.encodeToString(vmessJson.toByteArray(), Base64.NO_WRAP)
+        val vmess = V2RayUriParser.parse(vmessUri)
+        assertNotNull(vmess)
+        assertEquals("VMess", vmess?.scheme)
+        assertEquals("cdn.example.com", vmess?.host)
+        assertEquals("ws", vmess?.network)
+        assertEquals("tls", vmess?.security)
+        assertEquals("/ray", vmess?.wsPath)
+
+        val ssCreds = Base64.encodeToString("aes-256-gcm:MySecretPass".toByteArray(), Base64.NO_WRAP)
+        val ss = V2RayUriParser.parse("ss://$ssCreds@1.2.3.4:8388#SSNode")
+        assertNotNull(ss)
+        assertEquals("SS", ss?.scheme)
+        assertEquals("aes-256-gcm", ss?.ssMethod)
+        assertEquals("MySecretPass", ss?.idOrPassword)
+        assertEquals(8388, ss?.port)
+
+        val vlessHeader = V2RayClientEngine.buildVlessRequestHeader(
+            uuidStr = "11111111-1111-1111-1111-111111111111",
+            destHost = "example.com",
+            destPort = 443
+        )
+        assertEquals(0x00.toByte(), vlessHeader[0]) // VLESS v0
+        assertEquals(0x01.toByte(), vlessHeader[18]) // Cmd TCP
+        assertEquals(0x02.toByte(), vlessHeader[21]) // VLESS domain ATYP
+
+        val trojanHeader = V2RayClientEngine.buildTrojanRequestHeader(
+            password = "trojan-password",
+            destHost = "example.com",
+            destPort = 443
+        )
+        val sha224HexLen = 56
+        assertEquals(sha224HexLen, V2RayClientEngine.sha224Hex("trojan-password").length)
+        assertTrue(trojanHeader.size > sha224HexLen + 6)
+    }
+
+    @Test
+    fun `open tabs session saves and restores across restarts`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = SettingsRepository(context)
+        val session = SavedTabSession(
+            tabs = listOf(
+                PersistedTabEntry(id = "t1", title = "Example", url = "https://example.org", isDesktopMode = true),
+                PersistedTabEntry(id = "t2", title = "Wiki", url = "https://wikipedia.org", isDesktopMode = false)
+            ),
+            activeTabId = "t2"
+        )
+        repo.saveOpenTabsSession(session)
+        val loaded = repo.readInitialTabSession()
+        assertEquals(2, loaded.tabs.size)
+        assertEquals("t2", loaded.activeTabId)
+        assertEquals("https://example.org", loaded.tabs[0].url)
+        assertTrue(loaded.tabs[0].isDesktopMode)
+    }
+
+    @Test
+    fun `home favorites and offline widgets can be added installed and reordered`() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = BrowserViewModel(app)
+
+        vm.addHomeFavorite("News", "news.ycombinator.com")
+        val addedFav = vm.uiState.value.homeFavorites.firstOrNull { it.url == "https://news.ycombinator.com" }
+        assertNotNull(addedFav)
+        vm.removeHomeFavorite(addedFav!!.id)
+        assertNull(vm.uiState.value.homeFavorites.firstOrNull { it.id == addedFav.id })
+
+        val batteryWidget = vm.uiState.value.homeWidgets.firstOrNull { it.type == HomeWidgetType.BATTERY_CPU }
+        if (batteryWidget != null) {
+            vm.installAndEnableWidget(batteryWidget.id)
+            assertTrue(vm.uiState.value.homeWidgets.first { it.id == batteryWidget.id }.enabled)
+            val prevSpan = vm.uiState.value.homeWidgets.first { it.id == batteryWidget.id }.spanFullWidth
+            vm.toggleWidgetSpan(batteryWidget.id)
+            assertEquals(!prevSpan, vm.uiState.value.homeWidgets.first { it.id == batteryWidget.id }.spanFullWidth)
+        }
     }
 }

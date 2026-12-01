@@ -11,14 +11,20 @@ import com.example.model.BookmarkItem
 import com.example.model.BrowserExtension
 import com.example.model.BrowserSettings
 import com.example.model.HistoryEntry
+import com.example.model.HomeFavoriteSite
+import com.example.model.HomeWidgetItem
+import com.example.model.HomeWidgetType
+import com.example.model.PersistedTabEntry
 import com.example.model.ProxyConfig
 import com.example.model.SavedCredential
+import com.example.model.SavedTabSession
 import com.example.model.SearchEngine
 import com.example.model.SitePermissionEntry
 import com.example.model.SitePermissionType
 import com.example.model.SshConfig
 import com.example.model.TunnelMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,6 +51,10 @@ class SettingsRepository(private val context: Context) {
         val FORCE_DARK_WEB = booleanPreferencesKey("force_dark_web")
         val TEXT_ZOOM_PERCENT = intPreferencesKey("text_zoom_percent")
         val SEARCH_ENGINE = stringPreferencesKey("search_engine")
+        val RESTORE_TABS_ON_LAUNCH = booleanPreferencesKey("restore_tabs_on_launch")
+        val HOME_GREETING_TEXT = stringPreferencesKey("home_greeting_text")
+        val HOME_WALLPAPER_PATH = stringPreferencesKey("home_wallpaper_path")
+        val HOME_WALLPAPER_DIM = booleanPreferencesKey("home_wallpaper_dim")
 
         val TUNNEL_MODE = stringPreferencesKey("tunnel_mode")
         val LAST_PROXY_MODE = stringPreferencesKey("last_proxy_mode")
@@ -55,6 +65,7 @@ class SettingsRepository(private val context: Context) {
         val PROXY_BYPASS_LOCAL = booleanPreferencesKey("socks5_bypass_local")
         val V2RAY_CORE_PORT = intPreferencesKey("v2ray_core_port")
         val V2RAY_HTTP_CORE = booleanPreferencesKey("v2ray_http_core")
+        val V2RAY_EXTERNAL_CORE = booleanPreferencesKey("v2ray_external_core")
         val V2RAY_SHARE_URI = stringPreferencesKey("v2ray_share_uri")
 
         val SSH_HOST = stringPreferencesKey("ssh_host")
@@ -73,6 +84,9 @@ class SettingsRepository(private val context: Context) {
         val HISTORY_JSON = stringPreferencesKey("history_json")
         val SITE_PERMISSIONS_JSON = stringPreferencesKey("site_permissions_json")
         val EXTENSIONS_JSON = stringPreferencesKey("extensions_json")
+        val HOME_FAVORITES_JSON = stringPreferencesKey("home_favorites_json")
+        val HOME_WIDGETS_JSON = stringPreferencesKey("home_widgets_json")
+        val OPEN_TABS_SESSION_JSON = stringPreferencesKey("open_tabs_session_json")
         val VAULT_ENC = stringPreferencesKey("vault_enc")
     }
 
@@ -105,6 +119,23 @@ class SettingsRepository(private val context: Context) {
         if (raw.isNullOrBlank()) defaultExtensions() else parseExtensions(raw)
     }
 
+    val homeFavoritesFlow: Flow<List<HomeFavoriteSite>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.HOME_FAVORITES_JSON]
+        if (raw.isNullOrBlank()) defaultHomeFavorites() else parseHomeFavorites(raw)
+    }
+
+    val homeWidgetsFlow: Flow<List<HomeWidgetItem>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.HOME_WIDGETS_JSON]
+        if (raw.isNullOrBlank()) defaultHomeWidgets() else parseHomeWidgets(raw)
+    }
+
+    suspend fun readInitialTabSession(): SavedTabSession {
+        val prefs = context.dataStore.data.first()
+        val raw = prefs[Keys.OPEN_TABS_SESSION_JSON]
+        if (raw.isNullOrBlank()) return SavedTabSession()
+        return parseSavedTabSession(raw)
+    }
+
     suspend fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         context.dataStore.edit { prefs ->
             val current = decodeSettings(prefs)
@@ -127,6 +158,10 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.FORCE_DARK_WEB] = updated.forceDarkWebContent
             prefs[Keys.TEXT_ZOOM_PERCENT] = updated.textZoomPercent.coerceIn(75, 175)
             prefs[Keys.SEARCH_ENGINE] = updated.searchEngine.name
+            prefs[Keys.RESTORE_TABS_ON_LAUNCH] = updated.restoreTabsOnLaunch
+            prefs[Keys.HOME_GREETING_TEXT] = updated.homeGreetingText
+            prefs[Keys.HOME_WALLPAPER_PATH] = updated.homeWallpaperPath
+            prefs[Keys.HOME_WALLPAPER_DIM] = updated.homeWallpaperDim
 
             val resolvedLastProxy = if (updated.proxyConfig.tunnelMode != TunnelMode.DIRECT) {
                 updated.proxyConfig.tunnelMode
@@ -142,6 +177,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.PROXY_BYPASS_LOCAL] = updated.proxyConfig.bypassLocalAddresses
             prefs[Keys.V2RAY_CORE_PORT] = updated.proxyConfig.v2rayCorePort
             prefs[Keys.V2RAY_HTTP_CORE] = updated.proxyConfig.v2rayUseHttpCore
+            prefs[Keys.V2RAY_EXTERNAL_CORE] = updated.proxyConfig.v2rayUseExternalCore
             prefs[Keys.V2RAY_SHARE_URI] = updated.proxyConfig.v2rayShareUri
 
             prefs[Keys.SSH_HOST] = updated.sshConfig.host
@@ -249,6 +285,65 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { prefs -> prefs[Keys.EXTENSIONS_JSON] = arr.toString() }
     }
 
+    suspend fun saveHomeFavorites(items: List<HomeFavoriteSite>) {
+        val arr = JSONArray()
+        items.forEach { fav ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", fav.id)
+                    put("title", fav.title)
+                    put("url", fav.url)
+                    put("colorIndex", fav.colorIndex)
+                }
+            )
+        }
+        context.dataStore.edit { prefs -> prefs[Keys.HOME_FAVORITES_JSON] = arr.toString() }
+    }
+
+    suspend fun saveHomeWidgets(items: List<HomeWidgetItem>) {
+        val arr = JSONArray()
+        items.sortedBy { it.order }.forEachIndexed { idx, w ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", w.id)
+                    put("type", w.type.name)
+                    put("title", w.title)
+                    put("enabled", w.enabled)
+                    put("installedOffline", w.installedOffline)
+                    put("spanFullWidth", w.spanFullWidth)
+                    put("order", idx)
+                    put("configJson", w.configJson)
+                }
+            )
+        }
+        context.dataStore.edit { prefs -> prefs[Keys.HOME_WIDGETS_JSON] = arr.toString() }
+    }
+
+    suspend fun saveOpenTabsSession(session: SavedTabSession) {
+        val obj = JSONObject().apply {
+            put("activeTabId", session.activeTabId)
+            val arr = JSONArray()
+            session.tabs.forEach { tab ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", tab.id)
+                        put("title", tab.title)
+                        put("url", tab.url)
+                        put("isDesktopMode", tab.isDesktopMode)
+                        put("isPwaStandalone", tab.isPwaStandalone)
+                        put("lastActiveAt", tab.lastActiveAt)
+                    }
+                )
+            }
+            put("tabs", arr)
+        }
+        context.dataStore.edit { prefs -> prefs[Keys.OPEN_TABS_SESSION_JSON] = obj.toString() }
+    }
+
+    suspend fun clearOpenTabsSession() {
+        context.dataStore.edit { prefs -> prefs.remove(Keys.OPEN_TABS_SESSION_JSON) }
+    }
+
     private fun decodeSettings(prefs: Preferences): BrowserSettings {
         val engineName = prefs[Keys.SEARCH_ENGINE] ?: SearchEngine.DUCKDUCKGO.name
         val searchEngine = SearchEngine.entries.firstOrNull { it.name == engineName } ?: SearchEngine.DUCKDUCKGO
@@ -279,6 +374,10 @@ class SettingsRepository(private val context: Context) {
             forceDarkWebContent = prefs[Keys.FORCE_DARK_WEB] ?: false,
             textZoomPercent = (prefs[Keys.TEXT_ZOOM_PERCENT] ?: 100).coerceIn(75, 175),
             searchEngine = searchEngine,
+            restoreTabsOnLaunch = prefs[Keys.RESTORE_TABS_ON_LAUNCH] ?: true,
+            homeGreetingText = prefs[Keys.HOME_GREETING_TEXT] ?: "Welcome back",
+            homeWallpaperPath = prefs[Keys.HOME_WALLPAPER_PATH] ?: "",
+            homeWallpaperDim = prefs[Keys.HOME_WALLPAPER_DIM] ?: true,
             proxyConfig = ProxyConfig(
                 tunnelMode = tunnelMode,
                 lastProxyMode = lastProxyMode,
@@ -289,6 +388,7 @@ class SettingsRepository(private val context: Context) {
                 bypassLocalAddresses = prefs[Keys.PROXY_BYPASS_LOCAL] ?: true,
                 v2rayCorePort = prefs[Keys.V2RAY_CORE_PORT] ?: 10808,
                 v2rayUseHttpCore = prefs[Keys.V2RAY_HTTP_CORE] ?: false,
+                v2rayUseExternalCore = prefs[Keys.V2RAY_EXTERNAL_CORE] ?: false,
                 v2rayShareUri = prefs[Keys.V2RAY_SHARE_URI] ?: ""
             ),
             sshConfig = SshConfig(
@@ -461,6 +561,155 @@ class SettingsRepository(private val context: Context) {
             """.trimIndent(),
             enabled = false,
             isBuiltIn = true
+        )
+    )
+
+    private fun parseHomeFavorites(raw: String): List<HomeFavoriteSite> {
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val url = obj.optString("url")
+                    if (url.isNotBlank()) {
+                        add(
+                            HomeFavoriteSite(
+                                id = obj.optString("id"),
+                                title = obj.optString("title"),
+                                url = url,
+                                colorIndex = obj.optInt("colorIndex", i)
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrElse { defaultHomeFavorites() }
+    }
+
+    private fun parseHomeWidgets(raw: String): List<HomeWidgetItem> {
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val typeName = obj.optString("type")
+                    val type = HomeWidgetType.entries.firstOrNull { it.name == typeName } ?: continue
+                    add(
+                        HomeWidgetItem(
+                            id = obj.optString("id"),
+                            type = type,
+                            title = obj.optString("title", type.defaultTitle),
+                            enabled = obj.optBoolean("enabled", false),
+                            installedOffline = obj.optBoolean("installedOffline", true),
+                            spanFullWidth = obj.optBoolean("spanFullWidth", type.defaultSpanFullWidth),
+                            order = obj.optInt("order", i),
+                            configJson = obj.optString("configJson", "{}")
+                        )
+                    )
+                }
+            }.sortedBy { it.order }
+        }.getOrElse { defaultHomeWidgets() }
+    }
+
+    private fun parseSavedTabSession(raw: String): SavedTabSession {
+        return runCatching {
+            val obj = JSONObject(raw)
+            val activeId = obj.optString("activeTabId", "")
+            val arr = obj.optJSONArray("tabs") ?: JSONArray()
+            val tabs = buildList {
+                for (i in 0 until arr.length()) {
+                    val t = arr.getJSONObject(i)
+                    val id = t.optString("id")
+                    if (id.isNotBlank()) {
+                        add(
+                            PersistedTabEntry(
+                                id = id,
+                                title = t.optString("title", "New Tab"),
+                                url = t.optString("url", ""),
+                                isDesktopMode = t.optBoolean("isDesktopMode", false),
+                                isPwaStandalone = t.optBoolean("isPwaStandalone", false),
+                                lastActiveAt = t.optLong("lastActiveAt", System.currentTimeMillis())
+                            )
+                        )
+                    }
+                }
+            }
+            SavedTabSession(tabs = tabs, activeTabId = activeId)
+        }.getOrElse { SavedTabSession() }
+    }
+
+    private fun defaultHomeFavorites(): List<HomeFavoriteSite> = listOf(
+        HomeFavoriteSite("fav_ddg", "DuckDuckGo", "https://duckduckgo.com", 0),
+        HomeFavoriteSite("fav_google", "Google", "https://www.google.com", 1),
+        HomeFavoriteSite("fav_wiki", "Wikipedia", "https://en.wikipedia.org", 2),
+        HomeFavoriteSite("fav_github", "GitHub", "https://github.com", 3)
+    )
+
+    private fun defaultHomeWidgets(): List<HomeWidgetItem> = listOf(
+        HomeWidgetItem(
+            id = "w_greeting",
+            type = HomeWidgetType.GREETING,
+            title = HomeWidgetType.GREETING.defaultTitle,
+            enabled = true,
+            installedOffline = true,
+            spanFullWidth = true,
+            order = 0
+        ),
+        HomeWidgetItem(
+            id = "w_clock",
+            type = HomeWidgetType.CLOCK,
+            title = HomeWidgetType.CLOCK.defaultTitle,
+            enabled = true,
+            installedOffline = true,
+            spanFullWidth = false,
+            order = 1
+        ),
+        HomeWidgetItem(
+            id = "w_ram",
+            type = HomeWidgetType.MEMORY_RAM,
+            title = HomeWidgetType.MEMORY_RAM.defaultTitle,
+            enabled = true,
+            installedOffline = true,
+            spanFullWidth = false,
+            order = 2
+        ),
+        HomeWidgetItem(
+            id = "w_battery_cpu",
+            type = HomeWidgetType.BATTERY_CPU,
+            title = HomeWidgetType.BATTERY_CPU.defaultTitle,
+            enabled = false,
+            installedOffline = true,
+            spanFullWidth = false,
+            order = 3
+        ),
+        HomeWidgetItem(
+            id = "w_weather",
+            type = HomeWidgetType.WEATHER,
+            title = HomeWidgetType.WEATHER.defaultTitle,
+            enabled = false,
+            installedOffline = false,
+            spanFullWidth = false,
+            order = 4,
+            configJson = """{"city":"Tehran"}"""
+        ),
+        HomeWidgetItem(
+            id = "w_market",
+            type = HomeWidgetType.MARKET_CHART,
+            title = HomeWidgetType.MARKET_CHART.defaultTitle,
+            enabled = false,
+            installedOffline = false,
+            spanFullWidth = true,
+            order = 5,
+            configJson = """{"symbol":"EUR/USD"}"""
+        ),
+        HomeWidgetItem(
+            id = "w_photo",
+            type = HomeWidgetType.PHOTO_FRAME,
+            title = HomeWidgetType.PHOTO_FRAME.defaultTitle,
+            enabled = false,
+            installedOffline = false,
+            spanFullWidth = true,
+            order = 6
         )
     )
 }

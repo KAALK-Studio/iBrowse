@@ -375,7 +375,12 @@ private fun SettingsHubHome(
             TunnelMode.FTP,
             TunnelMode.SOCKS5 -> "${settings.proxyConfig.tunnelMode.displayName} (${settings.proxyConfig.host}:${settings.proxyConfig.port})"
             TunnelMode.SSH_PROXY -> "SSH SOCKS5 (${settings.sshConfig.host.ifBlank { "unconfigured" }})"
-            TunnelMode.V2RAY -> "V2Ray core (127.0.0.1:${settings.proxyConfig.v2rayCorePort})"
+            TunnelMode.V2RAY -> if (settings.proxyConfig.v2rayUseExternalCore) {
+                "V2Ray external core (127.0.0.1:${settings.proxyConfig.v2rayCorePort})"
+            } else {
+                val host = com.example.proxy.V2RayUriParser.parse(settings.proxyConfig.v2rayShareUri)?.remark ?: "Direct server"
+                "V2Ray Built-in ($host)"
+            }
         }
         val privacySubtitle = buildString {
             append(

@@ -114,6 +114,9 @@ fun NetworkTunnelSettingsPage(
     var v2rayUseHttpCore by remember(settings.proxyConfig) {
         mutableStateOf(settings.proxyConfig.v2rayUseHttpCore)
     }
+    var v2rayUseExternalCore by remember(settings.proxyConfig) {
+        mutableStateOf(settings.proxyConfig.v2rayUseExternalCore)
+    }
     var v2rayShareUriInput by remember(settings.proxyConfig) {
         mutableStateOf(settings.proxyConfig.v2rayShareUri)
     }
@@ -143,6 +146,7 @@ fun NetworkTunnelSettingsPage(
             password = passInput,
             v2rayCorePort = parsedV2RayPort,
             v2rayUseHttpCore = v2rayUseHttpCore,
+            v2rayUseExternalCore = v2rayUseExternalCore,
             v2rayShareUri = v2rayShareUriInput.trim()
         )
     }
@@ -600,56 +604,89 @@ fun NetworkTunnelSettingsPage(
                             }
                         }
 
-                        OutlinedTextField(
-                            value = v2rayShareUriInput,
-                            onValueChange = { v2rayShareUriInput = it },
-                            label = { Text(stringResource(R.string.v2ray_share_uri_label)) },
-                            maxLines = 3,
-                            modifier = Modifier.fillMaxWidth().testTag("v2ray_uri_input"),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = !v2rayUseExternalCore,
+                                onClick = { v2rayUseExternalCore = false },
+                                label = { Text(stringResource(R.string.v2ray_builtin_direct_chip)) },
+                                modifier = Modifier.testTag("v2ray_mode_builtin")
+                            )
+                            FilterChip(
+                                selected = v2rayUseExternalCore,
+                                onClick = { v2rayUseExternalCore = true },
+                                label = { Text(stringResource(R.string.v2ray_external_core_chip)) },
+                                modifier = Modifier.testTag("v2ray_mode_external")
+                            )
+                        }
 
-                        if (parsedEndpoint != null) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant
-                            ) {
+                        if (!v2rayUseExternalCore) {
+                            OutlinedTextField(
+                                value = v2rayShareUriInput,
+                                onValueChange = { v2rayShareUriInput = it },
+                                label = { Text(stringResource(R.string.v2ray_share_uri_label)) },
+                                placeholder = { Text("vless://… / vmess://… / trojan://… / ss://…") },
+                                maxLines = 4,
+                                modifier = Modifier.fillMaxWidth().testTag("v2ray_uri_input"),
+                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily)
+                            )
+
+                            if (parsedEndpoint != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant
+                                ) {
+                                    Text(
+                                        text = "${parsedEndpoint.scheme} • ${parsedEndpoint.remark} (${parsedEndpoint.host}:${parsedEndpoint.port}, ${parsedEndpoint.network}/${parsedEndpoint.security})",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    )
+                                }
+                            } else if (v2rayShareUriInput.isNotBlank()) {
                                 Text(
-                                    text = "${parsedEndpoint.scheme} • ${parsedEndpoint.remark} (${parsedEndpoint.host}:${parsedEndpoint.port}, ${parsedEndpoint.network}/${parsedEndpoint.security})",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    text = stringResource(R.string.v2ray_invalid_uri_hint),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusWarning
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = v2rayCorePortInput,
+                                    onValueChange = { v2rayCorePortInput = it.filter { c -> c.isDigit() }.take(5) },
+                                    label = { Text(stringResource(R.string.v2ray_core_port_label)) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f).testTag("v2ray_port_input"),
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily)
+                                )
+                                FilterChip(
+                                    selected = !v2rayUseHttpCore,
+                                    onClick = { v2rayUseHttpCore = false },
+                                    label = { Text("SOCKS5") }
+                                )
+                                FilterChip(
+                                    selected = v2rayUseHttpCore,
+                                    onClick = { v2rayUseHttpCore = true },
+                                    label = { Text("HTTP") }
                                 )
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = v2rayCorePortInput,
-                                onValueChange = { v2rayCorePortInput = it.filter { c -> c.isDigit() }.take(5) },
-                                label = { Text(stringResource(R.string.v2ray_core_port_label)) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.weight(1f).testTag("v2ray_port_input"),
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily)
-                            )
-                            FilterChip(
-                                selected = !v2rayUseHttpCore,
-                                onClick = { v2rayUseHttpCore = false },
-                                label = { Text("SOCKS5") }
-                            )
-                            FilterChip(
-                                selected = v2rayUseHttpCore,
-                                onClick = { v2rayUseHttpCore = true },
-                                label = { Text("HTTP") }
-                            )
-                        }
+                        Text(
+                            text = stringResource(R.string.v2ray_auto_reconnect_note),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
@@ -665,11 +702,12 @@ fun NetworkTunnelSettingsPage(
                             }
                             Button(
                                 onClick = { onApplyProxy(draftProxyConfig(TunnelMode.V2RAY)) },
+                                enabled = v2rayUseExternalCore || parsedEndpoint != null,
                                 modifier = Modifier.weight(1f).testTag("v2ray_apply_button")
                             ) {
                                 Icon(Icons.Rounded.CheckCircle, null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.socks5_apply_btn))
+                                Text(stringResource(R.string.v2ray_connect_btn))
                             }
                         }
                     }
@@ -943,6 +981,14 @@ fun AppearanceSettingsPage(
                 checked = settings.blockAutoplay,
                 testTag = "toggle_block_autoplay",
                 onCheckedChange = { enabled -> onUpdateSettings { it.copy(blockAutoplay = enabled) } }
+            )
+            SettingsDivider()
+            SettingsToggleRow(
+                title = stringResource(R.string.restore_tabs_title),
+                subtitle = stringResource(R.string.restore_tabs_desc),
+                checked = settings.restoreTabsOnLaunch,
+                testTag = "toggle_restore_tabs",
+                onCheckedChange = { enabled -> onUpdateSettings { it.copy(restoreTabsOnLaunch = enabled) } }
             )
         }
     }

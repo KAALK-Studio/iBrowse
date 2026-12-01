@@ -135,6 +135,11 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onStop() {
+        super.onStop()
+        viewModel.saveSessionNow()
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
@@ -395,7 +400,33 @@ private fun IBrowseApp(
             ) {
                 if (activeTab.isHome) {
                     StartPageScreen(
-                        onNavigate = { viewModel.navigateToInput(it) }
+                        settings = state.settings,
+                        favorites = state.homeFavorites,
+                        widgets = state.homeWidgets,
+                        telemetry = state.telemetry,
+                        weatherCache = state.weatherCache,
+                        marketCaches = state.marketCaches,
+                        isSyncingWidget = state.isSyncingWidget,
+                        isDownloadingWallpaper = state.isDownloadingWallpaper,
+                        onNavigate = { viewModel.navigateToInput(it) },
+                        onSelectSearchEngine = viewModel::setSearchEngine,
+                        onAddFavorite = viewModel::addHomeFavorite,
+                        onRemoveFavorite = viewModel::removeHomeFavorite,
+                        onUpdateGreeting = viewModel::updateGreetingText,
+                        onInstallAndEnableWidget = viewModel::installAndEnableWidget,
+                        onToggleWidgetEnabled = viewModel::toggleWidgetEnabled,
+                        onUninstallWidget = viewModel::uninstallWidgetOffline,
+                        onMoveWidget = viewModel::moveWidget,
+                        onToggleWidgetSpan = viewModel::toggleWidgetSpan,
+                        onUpdateWidgetConfig = viewModel::updateWidgetConfig,
+                        onRefreshWeather = viewModel::refreshWeatherWidget,
+                        onRefreshMarket = viewModel::refreshMarketWidget,
+                        onRefreshPhoto = viewModel::refreshPhotoWidget,
+                        onDownloadWallpaper = viewModel::downloadRandomHomeWallpaper,
+                        onToggleWallpaperDim = { dim ->
+                            viewModel.updateSettings { it.copy(homeWallpaperDim = dim) }
+                        },
+                        onClearWallpaper = viewModel::clearHomeWallpaper
                     )
                 } else {
                     SayebanWebViewHost(
@@ -593,6 +624,7 @@ private fun IBrowseApp(
             onAdjustTextZoom = viewModel::adjustTextZoom,
             onOpenReaderMode = viewModel::requestReaderMode,
             onOpenFindInPage = { viewModel.setFindInPageOpen(true) },
+            onPinToHome = viewModel::pinActiveTabToHome,
             onInstallPwa = {
                 viewModel.setMenuSheetOpen(false)
                 showPwaInstallDialog = true

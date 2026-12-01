@@ -12,6 +12,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.SettingsRepository
 import com.example.download.BrowserDownloadManager
+import com.example.home.DeviceTelemetryReader
+import com.example.home.HomeWidgetDataManager
+import com.example.home.MarketChartSnapshot
+import com.example.home.SystemTelemetrySnapshot
+import com.example.home.WeatherSnapshot
 import com.example.model.BookmarkItem
 import com.example.model.BrowserExtension
 import com.example.model.BrowserSettings
@@ -21,17 +26,22 @@ import com.example.model.ContextMenuTarget
 import com.example.model.ControlDestination
 import com.example.model.DownloadItem
 import com.example.model.HistoryEntry
+import com.example.model.HomeFavoriteSite
+import com.example.model.HomeWidgetItem
+import com.example.model.HomeWidgetType
 import com.example.model.JsDialogRequest
 import com.example.model.MemorySnapshot
 import com.example.model.PendingDownloadPrompt
 import com.example.model.PendingExternalAppIntent
 import com.example.model.PendingSafeBrowsingAlert
 import com.example.model.PendingSitePermissionRequest
+import com.example.model.PersistedTabEntry
 import com.example.model.PrivacyStats
 import com.example.model.ProxyConfig
 import com.example.model.ProxyStatus
 import com.example.model.ReaderArticle
 import com.example.model.SavedCredential
+import com.example.model.SavedTabSession
 import com.example.model.SearchEngine
 import com.example.model.SitePermissionEntry
 import com.example.model.SitePermissionType
@@ -42,17 +52,23 @@ import com.example.privacy.AdBlockerEngine
 import com.example.privacy.BlockCategory
 import com.example.privacy.FilterListUpdater
 import com.example.proxy.Socks5ProxyBridge
+import com.example.proxy.V2RayUriParser
 import com.example.pwa.PwaShortcutHelper
 import com.example.webview.WebViewPoolManager
 import com.example.webview.autofillCredentialsInWebView
 import com.example.webview.extractReaderArticle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.net.URLEncoder
+import kotlin.math.abs
 
 data class BrowserUiState(
     val tabs: List<BrowserTab> = listOf(BrowserTab()),
@@ -65,6 +81,13 @@ data class BrowserUiState(
     val sitePermissions: List<SitePermissionEntry> = emptyList(),
     val downloads: List<DownloadItem> = emptyList(),
     val extensions: List<BrowserExtension> = emptyList(),
+    val homeFavorites: List<HomeFavoriteSite> = emptyList(),
+    val homeWidgets: List<HomeWidgetItem> = emptyList(),
+    val telemetry: SystemTelemetrySnapshot = SystemTelemetrySnapshot(),
+    val weatherCache: WeatherSnapshot? = null,
+    val marketCaches: Map<String, MarketChartSnapshot> = emptyMap(),
+    val isSyncingWidget: Boolean = false,
+    val isDownloadingWallpaper: Boolean = false,
     val sessionStats: PrivacyStats = PrivacyStats(),
     val proxyStatus: ProxyStatus = ProxyStatus.Direct,
     val isTestingProxy: Boolean = false,
@@ -111,10 +134,54 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val failedTabIds = mutableSetOf<String>()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var connectivityManager: ConnectivityManager? = null
+    @Volatile
+    private var isSessionRestored: Boolean = false
 
     init {
         poolManager.warmUpAsync(application)
-        _uiState.update { it.copy(webViewEngineInfo = poolManager.getEngineInfo(application)) }
+        _uiState.update {
+            it.copy(
+                webViewEngineInfo = poolManager.getEngineInfo(application),
+                telemetry = DeviceTelemetryReader.read(application)
+            )
+        }
+
+        viewModelScope.launch {
+            val initialSettings = settingsRepo.settingsFlow.first()
+            val savedSession = settingsRepo.readInitialTabSession()
+            if (initialSettings.restoreTabsOnLaunch && savedSession.tabs.isNotEmpty()) {
+                val restoredTabs = savedSession.tabs.map { entry ->
+                    BrowserTab(
+                        id = entry.id.ifBlank { java.util.UUID.randomUUID().toString() },
+                        title = entry.title.ifBlank {
+                            if (entry.url.isBlank()) "New Tab" else extractDomainLabel(entry.url)
+                        },
+                        url = entry.url,
+                        isDesktopMode = entry.isDesktopMode,
+                        isPwaStandalone = entry.isPwaStandalone,
+                        lastActiveAt = entry.lastActiveAt
+                    )
+                }
+                val currentIntentTabs = _uiState.value.tabs.filter { !it.isHome }
+                if (currentIntentTabs.isEmpty()) {
+                    val targetActive = restoredTabs.firstOrNull { it.id == savedSession.activeTabId }?.id
+                        ?: restoredTabs.last().id
+                    _uiState.update { state ->
+                        state.copy(
+                            tabs = restoredTabs,
+                            activeTabId = targetActive,
+                            navigationToken = state.navigationToken + 1
+                        )
+                    }
+                } else {
+                    val merged = restoredTabs + currentIntentTabs
+                    _uiState.update { state ->
+                        state.copy(tabs = merged)
+                    }
+                }
+            }
+            isSessionRestored = true
+        }
 
         viewModelScope.launch {
             settingsRepo.settingsFlow.collect { settings ->
@@ -152,6 +219,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
+            settingsRepo.homeFavoritesFlow.collect { favs ->
+                _uiState.update { it.copy(homeFavorites = favs) }
+            }
+        }
+        viewModelScope.launch {
+            settingsRepo.homeWidgetsFlow.collect { widgets ->
+                _uiState.update { it.copy(homeWidgets = widgets) }
+            }
+        }
+        viewModelScope.launch {
             downloadManager.downloads.collect { list ->
                 _uiState.update { it.copy(downloads = list) }
             }
@@ -175,7 +252,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         refreshMemorySnapshot()
         viewModelScope.launch(Dispatchers.IO) {
             val count = FilterListUpdater.loadCachedFilters(application)
-            _uiState.update { it.copy(filterRulesCount = count) }
+            val cachedWeather = HomeWidgetDataManager.loadCachedWeather(application)
+            val cachedMarkets = HomeWidgetDataManager.loadAllCachedMarkets(application)
+            _uiState.update {
+                it.copy(
+                    filterRulesCount = count,
+                    weatherCache = cachedWeather,
+                    marketCaches = cachedMarkets
+                )
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(2500L)
+                val snap = _uiState.value
+                if (snap.activeTab.isHome && !snap.isDashboardOpen) {
+                    val hw = DeviceTelemetryReader.read(getApplication())
+                    _uiState.update { it.copy(telemetry = hw) }
+                }
+            }
         }
     }
 
@@ -263,6 +358,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         refreshMemorySnapshot()
+        persistOpenTabsSession()
     }
 
     fun openNewTab(initialUrl: String = "", isIncognito: Boolean = false) {
@@ -289,6 +385,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         hibernateBackgroundTabsIfNeeded(newTab.id, currentActiveId)
+        persistOpenTabsSession()
     }
 
     fun openPrivateTab(initialUrl: String = "") {
@@ -317,6 +414,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         hibernateBackgroundTabsIfNeeded(reopened.id, currentActiveId)
+        persistOpenTabsSession()
     }
 
     fun openBackgroundTab(url: String) {
@@ -333,6 +431,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         refreshMemorySnapshot()
+        persistOpenTabsSession()
     }
 
     fun selectTab(tabId: String) {
@@ -350,6 +449,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         hibernateBackgroundTabsIfNeeded(tabId, prevActiveId)
+        persistOpenTabsSession()
     }
 
     fun cycleTab(delta: Int) {
@@ -401,6 +501,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         refreshMemorySnapshot()
+        persistOpenTabsSession()
     }
 
     private fun hibernateBackgroundTabsIfNeeded(newActiveId: String, previousActiveId: String) {
@@ -474,6 +575,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
             webView.reload()
         }
+        persistOpenTabsSession()
     }
 
     fun adjustTextZoom(deltaPercent: Int) {
@@ -506,6 +608,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 tabs = state.tabs.map { if (it.id == tabId) it.copy(title = title) else it }
             )
         }
+        persistOpenTabsSession()
     }
 
     fun onUrlChanged(tabId: String, url: String, canGoBack: Boolean, canGoForward: Boolean) {
@@ -518,6 +621,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             )
         }
+        persistOpenTabsSession()
     }
 
     fun onPageVisited(tabId: String, url: String, title: String, isIncognito: Boolean) {
@@ -841,6 +945,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun applyProxyConfig(config: ProxyConfig) {
+        if (config.tunnelMode == TunnelMode.V2RAY &&
+            !config.v2rayUseExternalCore &&
+            V2RayUriParser.parse(config.v2rayShareUri) == null
+        ) {
+            _uiState.update { it.copy(statusToast = "Paste a valid V2Ray link (vless/vmess/trojan/ss)") }
+            return
+        }
         val normalized = if (config.tunnelMode != TunnelMode.DIRECT) {
             config.copy(lastProxyMode = config.tunnelMode)
         } else {
@@ -889,6 +1000,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
             connectSshTunnel(sshCfg)
             _uiState.update { it.copy(statusToast = "Switched to SSH SOCKS5") }
+            return
+        }
+        if (nextMode == TunnelMode.V2RAY && !nextCfg.v2rayUseExternalCore &&
+            V2RayUriParser.parse(nextCfg.v2rayShareUri) == null
+        ) {
+            _uiState.update {
+                it.copy(
+                    isDashboardOpen = true,
+                    dashboardDestination = ControlDestination.SETTINGS_NETWORK,
+                    isMenuSheetOpen = false,
+                    statusToast = "Paste your V2Ray link first"
+                )
+            }
             return
         }
         applyProxyConfig(nextCfg)
@@ -959,6 +1083,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 navigationToken = state.navigationToken + 1
             )
         }
+        persistOpenTabsSession()
     }
 
     fun exitPwaStandaloneToBrowser() {
@@ -1145,6 +1270,273 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         updateSettings { it.copy(searchEngine = engine) }
     }
 
+    // ---- Tab Session Persistence ----
+
+    fun saveSessionNow() {
+        persistOpenTabsSession(force = true)
+    }
+
+    private fun persistOpenTabsSession(force: Boolean = false) {
+        if (!isSessionRestored && !force) return
+        val snap = _uiState.value
+        if (!snap.settings.restoreTabsOnLaunch) return
+        val persistable = snap.tabs.filterNot { it.isIncognito }
+        val hasRealPages = persistable.any { !it.isHome }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (persistable.isEmpty() || !hasRealPages) {
+                settingsRepo.clearOpenTabsSession()
+            } else {
+                val activePersistId = if (persistable.any { it.id == snap.activeTabId }) {
+                    snap.activeTabId
+                } else {
+                    persistable.last().id
+                }
+                settingsRepo.saveOpenTabsSession(
+                    SavedTabSession(
+                        tabs = persistable.map { tab ->
+                            PersistedTabEntry(
+                                id = tab.id,
+                                title = tab.title,
+                                url = tab.url,
+                                isDesktopMode = tab.isDesktopMode,
+                                isPwaStandalone = tab.isPwaStandalone,
+                                lastActiveAt = tab.lastActiveAt
+                            )
+                        },
+                        activeTabId = activePersistId
+                    )
+                )
+            }
+        }
+    }
+
+    // ---- Home Screen Favorites, Widgets & Wallpaper ----
+
+    fun addHomeFavorite(title: String, rawUrl: String) {
+        val cleanUrl = resolveUserInputToUrl(rawUrl, _uiState.value.settings)
+        if (cleanUrl.isBlank()) return
+        val label = title.trim().ifBlank { extractDomainLabel(cleanUrl) }
+        val colorIdx = abs(cleanUrl.hashCode()) % 6
+        val current = _uiState.value.homeFavorites
+        if (current.any { it.url.equals(cleanUrl, ignoreCase = true) }) {
+            _uiState.update { it.copy(statusToast = "\"$label\" is already on Home") }
+            return
+        }
+        val next = current + HomeFavoriteSite(title = label, url = cleanUrl, colorIndex = colorIdx)
+        _uiState.update { it.copy(homeFavorites = next, statusToast = "Added \"$label\" to Home") }
+        viewModelScope.launch { settingsRepo.saveHomeFavorites(next) }
+    }
+
+    fun pinActiveTabToHome() {
+        val active = _uiState.value.activeTab
+        if (active.isHome) return
+        _uiState.update { it.copy(isMenuSheetOpen = false) }
+        addHomeFavorite(active.title, active.url)
+    }
+
+    fun removeHomeFavorite(id: String) {
+        val next = _uiState.value.homeFavorites.filterNot { it.id == id }
+        _uiState.update { it.copy(homeFavorites = next) }
+        viewModelScope.launch { settingsRepo.saveHomeFavorites(next) }
+    }
+
+    fun updateGreetingText(text: String) {
+        updateSettings { it.copy(homeGreetingText = text.trim().ifBlank { "Welcome back" }) }
+    }
+
+    fun toggleWidgetEnabled(id: String) {
+        val next = _uiState.value.homeWidgets.map { w ->
+            if (w.id == id) w.copy(enabled = !w.enabled) else w
+        }
+        _uiState.update { it.copy(homeWidgets = next) }
+        viewModelScope.launch { settingsRepo.saveHomeWidgets(next) }
+    }
+
+    fun installAndEnableWidget(id: String) {
+        val target = _uiState.value.homeWidgets.firstOrNull { it.id == id } ?: return
+        val next = _uiState.value.homeWidgets.map { w ->
+            if (w.id == id) w.copy(installedOffline = true, enabled = true) else w
+        }
+        _uiState.update { it.copy(homeWidgets = next) }
+        viewModelScope.launch { settingsRepo.saveHomeWidgets(next) }
+
+        when (target.type) {
+            HomeWidgetType.WEATHER -> if (_uiState.value.weatherCache == null) refreshWeatherWidget()
+            HomeWidgetType.MARKET_CHART -> {
+                val symbol = extractJsonString(target.configJson, "symbol", "EUR/USD")
+                if (!_uiState.value.marketCaches.containsKey(symbol)) refreshMarketWidget(symbol)
+            }
+            HomeWidgetType.PHOTO_FRAME -> {
+                val file = HomeWidgetDataManager.getLocalFile(getApplication(), HomeWidgetDataManager.PHOTO_WIDGET_FILENAME)
+                if (!file.exists()) refreshPhotoWidget()
+            }
+            HomeWidgetType.BATTERY_CPU,
+            HomeWidgetType.MEMORY_RAM -> refreshTelemetryNow()
+            else -> Unit
+        }
+    }
+
+    fun uninstallWidgetOffline(id: String) {
+        val target = _uiState.value.homeWidgets.firstOrNull { it.id == id } ?: return
+        val next = _uiState.value.homeWidgets.map { w ->
+            if (w.id == id) w.copy(installedOffline = false, enabled = false) else w
+        }
+        _uiState.update { it.copy(homeWidgets = next, statusToast = "${target.title} removed") }
+        viewModelScope.launch { settingsRepo.saveHomeWidgets(next) }
+    }
+
+    fun moveWidget(id: String, delta: Int) {
+        val enabledList = _uiState.value.homeWidgets.sortedBy { it.order }.toMutableList()
+        val idx = enabledList.indexOfFirst { it.id == id }
+        if (idx == -1) return
+        val targetIdx = (idx + delta).coerceIn(0, enabledList.lastIndex)
+        if (idx == targetIdx) return
+        val item = enabledList.removeAt(idx)
+        enabledList.add(targetIdx, item)
+        val reindexed = enabledList.mapIndexed { i, w -> w.copy(order = i) }
+        _uiState.update { it.copy(homeWidgets = reindexed) }
+        viewModelScope.launch { settingsRepo.saveHomeWidgets(reindexed) }
+    }
+
+    fun toggleWidgetSpan(id: String) {
+        val next = _uiState.value.homeWidgets.map { w ->
+            if (w.id == id) w.copy(spanFullWidth = !w.spanFullWidth) else w
+        }
+        _uiState.update { it.copy(homeWidgets = next) }
+        viewModelScope.launch { settingsRepo.saveHomeWidgets(next) }
+    }
+
+    fun updateWidgetConfig(id: String, configJson: String) {
+        val next = _uiState.value.homeWidgets.map { w ->
+            if (w.id == id) w.copy(configJson = configJson) else w
+        }
+        _uiState.update { it.copy(homeWidgets = next) }
+        viewModelScope.launch { settingsRepo.saveHomeWidgets(next) }
+    }
+
+    fun refreshTelemetryNow() {
+        val hw = DeviceTelemetryReader.read(getApplication())
+        _uiState.update { it.copy(telemetry = hw) }
+    }
+
+    fun refreshWeatherWidget(cityOverride: String? = null) {
+        val widget = _uiState.value.homeWidgets.firstOrNull { it.type == HomeWidgetType.WEATHER }
+        val city = cityOverride?.trim()?.ifBlank { "Tehran" }
+            ?: extractJsonString(widget?.configJson ?: "{}", "city", "Tehran")
+        if (widget != null && cityOverride != null) {
+            val newCfg = JSONObject().put("city", city).toString()
+            updateWidgetConfig(widget.id, newCfg)
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingWidget = true) }
+            val res = HomeWidgetDataManager.syncWeatherOffline(getApplication(), city) {
+                proxyBridge.activeLocalHttpPort
+            }
+            res.onSuccess { snap ->
+                _uiState.update {
+                    it.copy(
+                        isSyncingWidget = false,
+                        weatherCache = snap,
+                        statusToast = "Weather updated for ${snap.city}"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSyncingWidget = false,
+                        statusToast = "Weather offline cache kept (${err.message ?: "no connection"})"
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshMarketWidget(symbolOverride: String? = null) {
+        val widget = _uiState.value.homeWidgets.firstOrNull { it.type == HomeWidgetType.MARKET_CHART }
+        val symbol = symbolOverride?.trim()?.uppercase()
+            ?: extractJsonString(widget?.configJson ?: "{}", "symbol", "EUR/USD")
+        if (widget != null && symbolOverride != null) {
+            val newCfg = JSONObject().put("symbol", symbol).toString()
+            updateWidgetConfig(widget.id, newCfg)
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingWidget = true) }
+            val res = HomeWidgetDataManager.syncMarketChartOffline(getApplication(), symbol) {
+                proxyBridge.activeLocalHttpPort
+            }
+            res.onSuccess { snap ->
+                _uiState.update { state ->
+                    state.copy(
+                        isSyncingWidget = false,
+                        marketCaches = state.marketCaches + (snap.symbol to snap),
+                        statusToast = "${snap.symbol} chart cached for offline"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSyncingWidget = false,
+                        statusToast = "Market sync failed (${err.message ?: "offline"})"
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshPhotoWidget() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingWidget = true) }
+            val res = HomeWidgetDataManager.downloadRandomPhotoOffline(
+                context = getApplication(),
+                fileName = HomeWidgetDataManager.PHOTO_WIDGET_FILENAME
+            ) {
+                proxyBridge.activeLocalHttpPort
+            }
+            res.onSuccess { path ->
+                val widget = _uiState.value.homeWidgets.firstOrNull { it.type == HomeWidgetType.PHOTO_FRAME }
+                if (widget != null) {
+                    val cfg = JSONObject().put("path", path).put("updatedAt", System.currentTimeMillis()).toString()
+                    updateWidgetConfig(widget.id, cfg)
+                }
+                _uiState.update { it.copy(isSyncingWidget = false, statusToast = "Photo cached offline") }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isSyncingWidget = false, statusToast = "Photo download failed (${err.message ?: "offline"})")
+                }
+            }
+        }
+    }
+
+    fun downloadRandomHomeWallpaper() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isDownloadingWallpaper = true) }
+            val res = HomeWidgetDataManager.downloadRandomPhotoOffline(
+                context = getApplication(),
+                fileName = HomeWidgetDataManager.WALLPAPER_FILENAME
+            ) {
+                proxyBridge.activeLocalHttpPort
+            }
+            res.onSuccess { path ->
+                updateSettings { it.copy(homeWallpaperPath = "$path?t=${System.currentTimeMillis()}") }
+                _uiState.update { it.copy(isDownloadingWallpaper = false, statusToast = "Wallpaper saved offline") }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isDownloadingWallpaper = false, statusToast = "Wallpaper failed (${err.message ?: "offline"})")
+                }
+            }
+        }
+    }
+
+    fun clearHomeWallpaper() {
+        HomeWidgetDataManager.deleteLocalFile(getApplication(), HomeWidgetDataManager.WALLPAPER_FILENAME)
+        updateSettings { it.copy(homeWallpaperPath = "") }
+        _uiState.update { it.copy(statusToast = "Wallpaper cleared") }
+    }
+
+    private fun extractJsonString(raw: String, key: String, fallback: String): String {
+        return runCatching { JSONObject(raw).optString(key).ifBlank { fallback } }.getOrDefault(fallback)
+    }
+
     fun trimMemoryNow() {
         val activeId = _uiState.value.activeTabId
         val saved = poolManager.hibernateInactiveTabs(activeTabId = activeId, maxActiveWebViews = 1)
@@ -1175,6 +1567,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.Main) {
             poolManager.wipeAllBrowsingData(getApplication())
             settingsRepo.clearHistory()
+            settingsRepo.clearOpenTabsSession()
             lastRecordedHistoryUrl = ""
             val fresh = BrowserTab()
             _uiState.update { state ->

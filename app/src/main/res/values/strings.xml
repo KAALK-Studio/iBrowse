@@ -182,11 +182,17 @@
     <string name="proxy_protocol_label">Protocol</string>
     <string name="proxy_direct_hint">Traffic goes directly to websites with no proxy or tunnel active.</string>
     <string name="ssh_relay_enable">Use Relay Server (ProxyJump)</string>
-    <string name="v2ray_section_title">V2Ray / Xray Local Core</string>
-    <string name="v2ray_section_desc">Routes WebKit traffic through your local V2Ray / Xray / v2rayNG core port</string>
+    <string name="v2ray_section_title">V2Ray Standalone &amp; Core</string>
+    <string name="v2ray_section_desc">Connects directly to your V2Ray server without needing an external VPN app, with automatic reconnect</string>
+    <string name="v2ray_builtin_direct_chip">Built-in Direct</string>
+    <string name="v2ray_external_core_chip">External Core</string>
     <string name="v2ray_core_port_label">Local Core Port</string>
-    <string name="v2ray_share_uri_label">Share Link (vless://, vmess://, trojan://, optional)</string>
+    <string name="v2ray_share_uri_label">Server Link (vless://, vmess://, trojan://, ss://)</string>
+    <string name="v2ray_invalid_uri_hint">Enter a valid vless://, vmess://, trojan://, or ss:// link</string>
+    <string name="v2ray_auto_reconnect_note">Auto-reconnect monitor stays active and restores dropped connections automatically</string>
+    <string name="v2ray_connect_btn">Connect</string>
     <string name="install_pwa_action">Install App (PWA)</string>
+    <string name="pin_to_home_action">Pin to Home Screen</string>
     <string name="install_pwa_dialog_title">Install Web App</string>
     <string name="install_pwa_app_name">App name</string>
     <string name="install_pwa_confirm">Add to Home screen</string>
@@ -200,6 +206,44 @@
     <string name="block_popups_desc">Stop automatic pop-unders, fake overlay redirects, and notification spam</string>
     <string name="filter_lists_title">AdBlock Filter Lists</string>
     <string name="filter_lists_update_btn">Update Lists</string>
+
+    <!-- Home Launcher, Widgets & Tab Restore -->
+    <string name="search_with_engine_hint">Search with %1$s or enter URL</string>
+    <string name="edit_home_btn">Edit</string>
+    <string name="done_btn">Done</string>
+    <string name="widgets_btn">Widgets</string>
+    <string name="add_site_short">Add Site</string>
+    <string name="default_greeting">Welcome back</string>
+    <string name="edit_greeting_cd">Edit greeting</string>
+    <string name="edit_greeting_title">Personal Greeting</string>
+    <string name="greeting_message_label">Greeting message</string>
+    <string name="weather_city_title">Weather City</string>
+    <string name="weather_city_label">City name (e.g. Tehran, London)</string>
+    <string name="widget_move_earlier">Move earlier</string>
+    <string name="widget_move_later">Move later</string>
+    <string name="widget_resize_cd">Toggle width</string>
+    <string name="widget_remove_cd">Remove</string>
+    <string name="sync_offline_cd">Sync for offline use</string>
+    <string name="sync_offline_btn">Download</string>
+    <string name="widget_tap_sync_hint">Tap sync to cache weather offline</string>
+    <string name="market_no_cache_hint">Tap Download to cache %1$s chart offline</string>
+    <string name="widget_photo_title">Photo Frame</string>
+    <string name="refresh_photo_cd">Download new random photo</string>
+    <string name="photo_download_prompt">Tap to download random photo (offline cached)</string>
+    <string name="widget_store_title">Home Screen &amp; Offline Widgets</string>
+    <string name="home_wallpaper_title">Home Screen Wallpaper</string>
+    <string name="download_random_wallpaper_btn">Random Photo Wallpaper</string>
+    <string name="clear_wallpaper_cd">Clear wallpaper</string>
+    <string name="wallpaper_dim_label">Dim wallpaper for legibility</string>
+    <string name="offline_widgets_catalog_subtitle">Offline Widgets (Install &amp; Customize)</string>
+    <string name="widget_installed_offline">Installed offline</string>
+    <string name="install_short">Download</string>
+    <string name="remove_short">Remove</string>
+    <string name="add_favorite_title">Add Favorite Site</string>
+    <string name="favorite_name_label">Title (optional)</string>
+    <string name="favorite_url_label">Website URL</string>
+    <string name="restore_tabs_title">Restore Open Tabs</string>
+    <string name="restore_tabs_desc">Reopen your previous tabs automatically after closing the browser</string>
 
     <!-- Dialogs -->
     <string name="ok">OK</string>
